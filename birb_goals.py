@@ -1579,8 +1579,12 @@ def gen_carpentry(ctx: dict, rates: dict) -> list[Goal]:
                 if wp["target"] > i["level"]:
                     title += f", aim for lvl {wp['target']}"
                 wr = rates.get("wood") or 0
-                wtxt = (f" Target lvl {wp['target']}: a level is worth it while it costs at most {cpm.WOOD_HOURS:g} h of wood income"
-                        + (f" ({fmt(wr)}/h)" if wr else " (wood income not measured yet)")
+                worth = ((f" Target lvl {wp['target']}: a level is worth it while it costs at most {cpm.WOOD_HOURS:g} h of "
+                          f"wood income ({fmt(wr)}/h)") if wp["target"] > wp["from"] else
+                         (f" A level is worth it while it costs at most {cpm.WOOD_HOURS:g} h of wood income"
+                          + (f" ({fmt(wr)}/h); the next one costs more, so this one is optional" if wr else
+                             "; wood income isn't measured yet, so there's no target level beyond what you can afford")))
+                wtxt = (worth
                         + ("; Forest Management and Timber Recovery are planned together, with 600 wood kept for the Sawmill workshop "
                            "(needs both at 5)" if not c.workshop else "")
                         + (f"; {fmt(reserve)} wood is kept to saw the planks for "
@@ -4158,6 +4162,56 @@ def gen_echo_seeds(ctx: dict, rates: dict) -> list[Goal]:
                         **({"main": True} if main else {})})]
 
 
+SEED_HOLD_WAIT_H = 2.0      # a Seed talent this close (hours of income) is worth reaching before spending Seeds
+
+
+def apply_seed_spend_order(ctx: dict, rates: dict, goals: list[Goal]) -> list[Goal]:
+    """With Nature's Subsidy, Seed talents / Cooperation levels only need you to HOLD the price, but a few buys
+    really spend Seeds (Training Grounds). Spending first would push the hold-only buys back, so: hold-only buys
+    you can afford go first (the spender is ranked right after them), and a spender waits while a hold-only buy is
+    under SEED_HOLD_WAIT_H of income away. Open-ended levels (max 999, e.g. More Popcorn) don't hold it up."""
+    if not free_seeds(ctx):
+        return goals
+    have = have_amount(ctx, "sunflowerSeeds")
+    rate = rate_of(ctx, "sunflowerSeeds", rates)
+
+    def finite(g):
+        ck = g.check or {}
+        if ck.get("kind") == "lvl_level":
+            return ((LVL.get(ck.get("id")) or {}).get("maxLevel") or 999) < 999
+        return True
+
+    holders = [g for g in goals if goal_currency(g) == "sunflowerSeeds" and (g.extra or {}).get("not_spent") is not False
+               and float((g.extra or {}).get("cost") or 0) > 0 and (g.extra or {}).get("held") != "locked"
+               and not (g.extra or {}).get("info") and finite(g)]
+    spenders = [g for g in goals if goal_currency(g) == "sunflowerSeeds" and (g.extra or {}).get("not_spent") is False
+                and g.action_now]
+    if not holders or not spenders:
+        return goals
+    ready = [g for g in holders if g.action_now]
+    soon = sorted(((float(g.extra["cost"]) - have) / rate, g) for g in holders
+                  if not g.action_now and rate > 0 and float(g.extra["cost"]) > have
+                  and (float(g.extra["cost"]) - have) / rate <= SEED_HOLD_WAIT_H)
+    short = lambda g: re.sub(r"^(Buy |Seeds menu: |Cooperation: )", "", BUY_N_RE.sub("", g.title)).split(" (")[0]
+    for sp in spenders:
+        cost = float(sp.extra.get("cost") or 0)
+        if soon:
+            h, g0 = soon[0]
+            sp.action_now, sp.eta_s = False, h * 3600
+            sp.extra = {**sp.extra, "held": "after Seed talent", "penalty": max(sp.extra.get("penalty", 0), 15)}
+            sp.title += f" (after {short(g0)})"
+            sp.detail = (f"Wait: save for {short(g0)} first ({fmt(float(g0.extra['cost']))} Seeds to hold, ~{_h(h * 3600)} away). "
+                         f"This spends {fmt(cost)} Seeds and would push it back ~{_h(cost / rate * 3600)}; with Nature's "
+                         f"Subsidy {short(g0)} only needs you to hold the Seeds. " + sp.detail)
+        elif ready:
+            names = [short(g) for g in ready]
+            sp.extra = {**sp.extra, "after_ids": [g.id for g in ready]}
+            sp.title += f" (after {_join_and(names)})"
+            sp.detail = (f"Buy {_join_and(names)} first: with Nature's Subsidy they only need you to hold the Seeds, "
+                         f"while this spends {fmt(cost)}. " + sp.detail)
+    return goals
+
+
 GARDENER_MIN_SHARE = 0.25   # turn Echo Gardener on only if it adds >= 25% to your Echo Seed income ...
 GARDENER_MAX_LOSS = 0.05    # ... and drains < 5% off what held Seeds multiply (Seed Synergy, Dune Bloom)
 
@@ -5530,6 +5584,14 @@ def group_mine(goals: list[Goal]) -> list[Goal]:
     return _merge_buys(goals, parts, "minebuy", "Mine: buy ", "the Mine (MINE tab, Mine tree, Treasure Room)", nm_)
 
 
+def group_sawmill(goals: list[Goal]) -> list[Goal]:
+    """One step for every buy-now Sawmill upgrade in the Nest workshop (Forest Management, Timber Recovery, tools,
+    Workbench, Precision Cutting …). Riverside buildings and locked/held ones stay separate."""
+    parts = [g for g in goals if _free_buy(g) and g.id.startswith("carp:") and g.title.startswith("Sawmill: ")]
+    nm_ = lambda g: re.sub(r", aim for lvl \d+", "", g.title.removeprefix("Sawmill: "))
+    return _merge_buys(goals, parts, "sawbuy", "Sawmill: buy ", "the Sawmill (Nest workshop)", nm_)
+
+
 def apply_shared_budget(ctx: dict, rates: dict, goals: list[Goal]) -> list[Goal]:
     """Each goal checks affordability against your whole balance, so two buys in one currency could both say "buy now"
     (or "+2 levels") when together they don't fit. Plan every buy-now goal of a currency together: repeatedly take the
@@ -5841,7 +5903,9 @@ def generate(save: dict, rates: dict, afk_hours: float | None = None) -> list[Go
     goals = apply_value(ctx, goals)
     goals = group_popcorn_tab(goals)                  # after apply_value, so each part keeps its "Gain:" text
     goals = group_mine(goals)
+    goals = group_sawmill(goals)
     goals = apply_gardener_toggle(ctx, rates, goals)
+    goals = apply_seed_spend_order(ctx, rates, goals)
     if free_seeds(ctx):
         for g in goals:
             ex = g.extra or {}
@@ -5850,6 +5914,11 @@ def generate(save: dict, rates: dict, afk_hours: float | None = None) -> list[Go
     goals += gen_plan(ctx, rates, goals)
     for g in goals:
         g.score = score(g) - (g.extra or {}).get("penalty", 0) + (g.extra or {}).get("value_bonus", 0)
+    by_id = {g.id: g for g in goals}
+    for g in goals:                                   # "after X": rank right below the goals it must follow
+        after = [by_id[i].score for i in (g.extra or {}).get("after_ids") or [] if i in by_id]
+        if after and g.score >= min(after):
+            g.score = min(after) - 0.5
     goals = sorted(goals, key=lambda g: -g.score)
     if afk_hours:
         try:
