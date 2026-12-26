@@ -1,0 +1,348 @@
+{
+ "crow_feather": {
+  "key": "crow_feather",
+  "rarity": "common",
+  "type": "damage",
+  "stats": {
+   "damage": 0.1
+  },
+  "effect": null,
+  "name": "Crow Feather"
+ },
+ "egg": {
+  "key": "egg",
+  "rarity": "common",
+  "type": "survivability",
+  "stats": {
+   "maxHealth": 0.1
+  },
+  "effect": null,
+  "name": "Forest Egg"
+ },
+ "simple_book": {
+  "key": "simple_book",
+  "rarity": "uncommon",
+  "type": "utility",
+  "stats": {
+   "attackSpeed": 0.04
+  },
+  "effect": "sp_gain_10",
+  "name": "Simple Book"
+ },
+ "small_shield": {
+  "key": "small_shield",
+  "rarity": "uncommon",
+  "type": "survivability",
+  "stats": {
+   "lifeRegenMult": 0.12
+  },
+  "effect": null,
+  "name": "Small Shield"
+ },
+ "pair_of_boots": {
+  "key": "pair_of_boots",
+  "rarity": "common",
+  "type": "utility",
+  "stats": {
+   "moveSpeed": 0.05
+  },
+  "effect": null,
+  "name": "Pair of Boots"
+ },
+ "flute": {
+  "key": "flute",
+  "rarity": "rare",
+  "type": "damage",
+  "stats": {
+   "attackSpeed": 0.14
+  },
+  "effect": null,
+  "name": "Wooden Flute"
+ },
+ "spirit_vests": {
+  "key": "spirit_vests",
+  "rarity": "rare",
+  "type": "survivability",
+  "stats": {
+   "maxHealth": 0.18,
+   "lifeRegenMult": 0.1
+  },
+  "effect": null,
+  "name": "Spirit Vest"
+ },
+ "spirit_feather": {
+  "key": "spirit_feather",
+  "rarity": "rare",
+  "type": "damage",
+  "stats": {
+   "damage": 0.18,
+   "attackSpeed": 0.04
+  },
+  "effect": null,
+  "name": "Spirit Feather"
+ },
+ "holy_symbol": {
+  "key": "holy_symbol",
+  "rarity": "epic",
+  "type": "survivability",
+  "stats": {
+   "lifeRegenMult": 0.5
+  },
+  "effect": null,
+  "name": "Holy Symbol"
+ },
+ "divine_symbol": {
+  "key": "divine_symbol",
+  "rarity": "legendary",
+  "type": "survivability",
+  "stats": {
+   "lifeRegenMult": 1.0
+  },
+  "effect": "combat_regen_relief_10",
+  "name": "Divine Symbol"
+ },
+ "spirit_amulete": {
+  "key": "spirit_amulete",
+  "rarity": "epic",
+  "type": "scaling",
+  "stats": {
+   "damage": 0.28,
+   "maxHealth": 0.28
+  },
+  "effect": null,
+  "name": "Spirit Amulet"
+ },
+ "empty_potion": {
+  "key": "empty_potion",
+  "rarity": "uncommon",
+  "type": "utility",
+  "stats": {
+   "moveSpeed": 0.03
+  },
+  "effect": "sp_gain_10",
+  "name": "Cracked Vial"
+ },
+ "garden_cheese": {
+  "key": "garden_cheese",
+  "rarity": "rare",
+  "type": "survivability",
+  "stats": {
+   "maxHealth": 0.16,
+   "lifeRegenMult": 0.08
+  },
+  "effect": null,
+  "name": "Aged Garden Cheese"
+ },
+ "single_boot": {
+  "key": "single_boot",
+  "rarity": "epic",
+  "type": "utility",
+  "stats": {
+   "moveSpeed": 0.04
+  },
+  "effect": "hunter_momentum_3s",
+  "name": "Lone Strider Boot"
+ },
+ "spirit_soup": {
+  "key": "spirit_soup",
+  "rarity": "epic",
+  "type": "damage",
+  "stats": {
+   "damage": 0.24,
+   "attackSpeed": 0.06
+  },
+  "effect": null,
+  "name": "Spirit Broth"
+ },
+ "bone": {
+  "key": "bone",
+  "rarity": "common",
+  "type": "damage",
+  "stats": {
+   "damage": 0.08,
+   "attackSpeed": 0.02
+  },
+  "effect": null,
+  "name": "Marrow Charm"
+ },
+ "famous_book": {
+  "key": "famous_book",
+  "rarity": "uncommon",
+  "type": "utility",
+  "stats": {
+   "moveSpeed": 0.04
+  },
+  "effect": "sp_gain_10",
+  "name": "Public Codex"
+ },
+ "golden_amulet": {
+  "key": "golden_amulet",
+  "rarity": "epic",
+  "type": "scaling",
+  "stats": {
+   "damage": 0.24,
+   "maxHealth": 0.24
+  },
+  "effect": null,
+  "name": "Auric Oath"
+ },
+ "harp": {
+  "key": "harp",
+  "rarity": "rare",
+  "type": "utility",
+  "stats": {
+   "attackSpeed": 0.1
+  },
+  "effect": "sp_gain_15",
+  "name": "Tempest Harp"
+ },
+ "lava_bucket": {
+  "key": "lava_bucket",
+  "rarity": "rare",
+  "type": "damage",
+  "stats": {
+   "damage": 0.22,
+   "attackSpeed": 0.04
+  },
+  "effect": null,
+  "name": "Magma Vessel"
+ },
+ "legendary_book": {
+  "key": "legendary_book",
+  "rarity": "epic",
+  "type": "scaling",
+  "stats": {
+   "attackSpeed": 0.05
+  },
+  "effect": "scale_per_floor",
+  "name": "Depth Chronicle"
+ },
+ "magic_mushroom": {
+  "key": "magic_mushroom",
+  "rarity": "uncommon",
+  "type": "survivability",
+  "stats": {
+   "maxHealth": 0.1,
+   "lifeRegenMult": 0.1
+  },
+  "effect": null,
+  "name": "Witchcap"
+ },
+ "money_bag": {
+  "key": "money_bag",
+  "rarity": "uncommon",
+  "type": "utility",
+  "stats": {
+   "moveSpeed": 0.05
+  },
+  "effect": "loot_aura_chance_5",
+  "name": "Bandit Purse"
+ },
+ "mythic_book": {
+  "key": "mythic_book",
+  "rarity": "legendary",
+  "type": "scaling",
+  "stats": {
+   "damage": 0.12,
+   "maxHealth": 0.12
+  },
+  "effect": "scale_per_artifact",
+  "name": "Mythic Ledger"
+ },
+ "pile_of_points": {
+  "key": "pile_of_points",
+  "rarity": "legendary",
+  "type": "utility",
+  "stats": {
+   "moveSpeed": 0.08
+  },
+  "effect": "sp_triple_jackpot",
+  "name": "Point Hoard"
+ },
+ "poison_pie": {
+  "key": "poison_pie",
+  "rarity": "rare",
+  "type": "damage",
+  "stats": {
+   "damage": 0.08
+  },
+  "effect": "splitter_haste_5th_3s",
+  "name": "Venom Tart"
+ },
+ "shadow_shield": {
+  "key": "shadow_shield",
+  "rarity": "epic",
+  "type": "survivability",
+  "stats": {
+   "maxHealth": 0.22,
+   "lifeRegenMult": 0.24
+  },
+  "effect": null,
+  "name": "Umbra Bastion"
+ },
+ "predator_instinct": {
+  "key": "predator_instinct",
+  "rarity": "rare",
+  "type": "damage",
+  "stats": {
+   "damage": 0.06,
+   "moveSpeed": 0.04
+  },
+  "effect": "opening_strike",
+  "name": "Predator Instinct"
+ },
+ "echo_shell": {
+  "key": "echo_shell",
+  "rarity": "rare",
+  "type": "survivability",
+  "stats": {
+   "maxHealth": 0.12
+  },
+  "effect": "resonant_recovery",
+  "name": "Echo Shell"
+ },
+ "blood_beak": {
+  "key": "blood_beak",
+  "rarity": "epic",
+  "type": "damage",
+  "stats": {
+   "damage": 0.08,
+   "maxHealth": 0.08
+  },
+  "effect": "redline_fury",
+  "name": "Blood Beak"
+ },
+ "relentless_hunter": {
+  "key": "relentless_hunter",
+  "rarity": "epic",
+  "type": "damage",
+  "stats": {
+   "damage": 0.06,
+   "attackSpeed": 0.08
+  },
+  "effect": "focused_assault",
+  "name": "Relentless Hunter"
+ },
+ "storm_locket": {
+  "key": "storm_locket",
+  "rarity": "legendary",
+  "type": "damage",
+  "stats": {
+   "damage": 0.1,
+   "attackSpeed": 0.1
+  },
+  "effect": "storm_chain",
+  "name": "Storm Locket"
+ },
+ "skull": {
+  "key": "skull",
+  "rarity": "legendary",
+  "type": "damage",
+  "stats": {
+   "damage": 0.32,
+   "attackSpeed": 0.1
+  },
+  "effect": null,
+  "name": "Skull of Reckoning"
+ }
+}

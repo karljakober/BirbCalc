@@ -1,0 +1,427 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>BirbCalc — next steps</title>
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<style>
+  :root { --bg:#14161b; --panel:#1d2027; --line:#2c313b; --text:#e6e8ec; --mute:#8b93a1; --accent:#f6c945;
+          --ok:#4ade80; --now:#38bdf8; --warn:#f97316; }
+  * { box-sizing: border-box; }
+  body { margin:0; font:14px/1.45 system-ui, Segoe UI, sans-serif; background:var(--bg); color:var(--text); }
+  header { position:sticky; top:0; z-index:5; background:#101217ee; backdrop-filter:blur(4px); border-bottom:1px solid var(--line);
+           padding:10px 18px; display:flex; flex-wrap:wrap; gap:8px 22px; align-items:center; }
+  header h1 { font-size:16px; margin:0 8px 0 0; color:var(--accent); }
+  .res { display:flex; flex-direction:column; min-width:96px; }
+  .res b { font-size:15px; } .res small { color:var(--mute); font-size:11px; }
+  .status { margin-left:auto; color:var(--mute); font-size:12px; text-align:right; }
+  .status .err { color:var(--warn); }
+  main { display:grid; grid-template-columns: minmax(0,2fr) minmax(280px,1fr); gap:18px; padding:18px; max-width:1400px; margin:auto; }
+  @media (max-width: 900px) { main { grid-template-columns: 1fr; } }
+  section { background:var(--panel); border:1px solid var(--line); border-radius:10px; padding:12px 14px; margin-bottom:18px; }
+  section h2 { margin:0 0 8px; font-size:13px; letter-spacing:.06em; text-transform:uppercase; color:var(--mute); display:flex; gap:8px; align-items:center; }
+  section h2 .count { background:var(--line); color:var(--text); border-radius:10px; padding:0 7px; font-size:11px; }
+  .goal { display:grid; grid-template-columns: 22px 1fr auto; gap:4px 10px; padding:9px 4px; border-top:1px solid var(--line); }
+  .goal:first-of-type { border-top:none; }
+  .box { width:18px; height:18px; border:2px solid var(--mute); border-radius:4px; margin-top:2px; }
+  .goal.now .box { border-color:var(--now); }
+  .goal.done .box { background:var(--ok); border-color:var(--ok); }
+  .goal.done .box::after { content:"✓"; color:#0b2; color:#06210f; font-weight:800; font-size:13px; display:block; text-align:center; line-height:14px; }
+  .title { font-weight:600; }
+  .cat { font-size:11px; color:var(--mute); border:1px solid var(--line); border-radius:8px; padding:0 6px; margin-right:6px; white-space:nowrap; }
+  .detail { grid-column:2 / 4; color:var(--mute); font-size:12.5px; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
+  .detail.tipped { cursor:help; }
+  .detail .f { display:none; }
+  .detail.open { white-space:normal; } .detail.open .s { display:none; } .detail.open .f { display:inline; white-space:pre-line; }
+  .info { cursor:help; color:var(--mute); font-size:12px; font-weight:400; text-transform:none; letter-spacing:0;
+          border:1px solid var(--line); border-radius:50%; width:16px; height:16px; display:inline-flex; align-items:center; justify-content:center; }
+  .info:hover { color:var(--text); border-color:var(--mute); }
+  #tip { position:fixed; z-index:20; max-width:min(440px, 90vw); background:#0c0e12; color:var(--text); border:1px solid var(--line);
+         border-radius:8px; padding:8px 10px; font-size:12.5px; line-height:1.45; white-space:pre-line; pointer-events:none;
+         box-shadow:0 8px 28px #000a; }
+  .eff { color:var(--accent); font-size:12px; }
+  .bar { grid-column:2 / 4; height:5px; background:#0f1115; border-radius:3px; overflow:hidden; }
+  .bar i { display:block; height:100%; background:linear-gradient(90deg,#3b82f6,#38bdf8); }
+  .right { text-align:right; white-space:nowrap; }
+  .eta { font-variant-numeric: tabular-nums; }
+  .eta.now { color:var(--now); font-weight:700; }
+  .btns button { background:none; border:1px solid var(--line); color:var(--mute); border-radius:6px; cursor:pointer; font-size:11px; padding:1px 6px; margin-left:3px; }
+  .btns button:hover { color:var(--text); border-color:var(--mute); }
+  .btns button.on { color:var(--accent); border-color:var(--accent); }
+  .filters { display:flex; flex-wrap:wrap; gap:6px; margin-bottom:6px; }
+  .filters button { background:var(--bg); border:1px solid var(--line); color:var(--mute); border-radius:12px; padding:2px 10px; cursor:pointer; font-size:12px; }
+  .filters button.on { color:var(--bg); background:var(--accent); border-color:var(--accent); }
+  .stat { display:flex; justify-content:space-between; padding:3px 0; border-top:1px dashed var(--line); }
+  .stat:first-of-type { border-top:none; } .stat span:first-child { color:var(--mute); }
+  .done-item { display:flex; gap:8px; padding:5px 0; border-top:1px solid var(--line); font-size:13px; }
+  .done-item .box { flex:none; }
+  .done-item time { margin-left:auto; color:var(--mute); font-size:11px; white-space:nowrap; }
+  .empty { color:var(--mute); font-style:italic; padding:6px 0; }
+  .gull { border-top:1px solid var(--line); padding:7px 0; }
+  .gull:first-child { border-top:none; padding-top:2px; }
+  .gull h3 { margin:0 0 5px; font-size:13px; display:flex; gap:6px; align-items:center; }
+  .gull .grid { display:grid; grid-template-columns:repeat(4, minmax(0,1fr)); gap:4px; }
+  .slot { background:var(--bg); border:1px solid var(--line); border-radius:6px; padding:2px 6px; min-width:0; cursor:help;
+          white-space:nowrap; overflow:hidden; text-overflow:ellipsis; font-size:12.5px; }
+  .slot small { color:var(--mute); font-size:10px; text-transform:uppercase; letter-spacing:.04em; margin-right:4px; }
+  .slot.wide { grid-column:1 / -1; }
+  .slot.chg { border-color:var(--now); color:var(--now); font-weight:700; }
+  .slot.chg small { color:var(--now); }
+  .arow { display:grid; grid-template-columns:92px 1fr auto; gap:6px; align-items:center; padding:2px 0; font-size:12.5px; }
+  .arow > small { color:var(--mute); font-size:10.5px; text-transform:uppercase; letter-spacing:.03em; }
+  .chips { display:flex; flex-wrap:wrap; gap:3px; min-width:0; }
+  .chip { border:1px solid var(--line); border-radius:6px; padding:0 5px; font-size:11.5px; cursor:help; white-space:nowrap; }
+  .chip.chg { border-color:var(--now); color:var(--now); font-weight:700; }
+  .chip.r-common { } .chip.r-uncommon { color:#7dcea0; } .chip.r-rare { color:#5dade2; } .chip.r-epic { color:#bb8fce; } .chip.r-legendary { color:#f5b041; }
+  .again { font-size:11.5px; color:var(--mute); white-space:nowrap; }
+  .astage { font-size:12px; margin-top:4px; } .astage td { padding:1px 6px 1px 0; vertical-align:top; } .astage td:first-child { color:var(--mute); white-space:nowrap; }
+  .gull .tg { font-size:11.5px; color:var(--mute); margin-top:4px; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
+  section.slim { padding:8px 14px; } section.slim h2 { margin:0; }
+  section.slim h2 .sub { text-transform:none; letter-spacing:0; font-weight:400; }
+  .stats { display:grid; grid-template-columns:1fr 1fr; column-gap:14px; }
+  #toast { position:fixed; right:18px; bottom:18px; display:flex; flex-direction:column; gap:8px; z-index:10; }
+  .toast { background:#163a24; border:1px solid var(--ok); color:var(--text); padding:10px 14px; border-radius:8px; box-shadow:0 6px 24px #0008; animation: pop .25s ease-out; }
+  @keyframes pop { from { transform:translateY(10px); opacity:0 } to { transform:none; opacity:1 } }
+  .mode { display:flex; gap:0; border:1px solid var(--line); border-radius:14px; overflow:hidden; }
+  .mode button { background:var(--bg); color:var(--mute); border:none; padding:4px 12px; cursor:pointer; font-size:12px; }
+  .mode button.on { background:var(--accent); color:var(--bg); font-weight:700; }
+  .afkh { color:var(--mute); font-size:12px; display:flex; gap:4px; align-items:center; }
+  .afkh input { width:44px; background:var(--bg); color:var(--text); border:1px solid var(--line); border-radius:6px; padding:2px 4px; }
+  details summary { cursor:pointer; color:var(--mute); font-size:12px; margin-top:6px; }
+</style>
+</head>
+<body>
+<header>
+  <h1>🐦 BirbCalc</h1>
+  <div class="mode"><button id="m-active" onclick="setMode('active')">🎮 Active</button><button id="m-afk" onclick="setMode('afk')">😴 AFK</button></div>
+  <label class="afkh" id="afkh" hidden>for <input id="afk-hours" type="number" min="1" max="16" step="1" onchange="setHours(this.value)"> h</label>
+  <div id="resources" style="display:contents"></div>
+  <div class="status" id="status">loading…</div>
+</header>
+<main>
+  <div>
+    <section id="sec-afk" hidden><h2>😴 Before you sleep <span class="count" id="n-afk"></span>
+      <span class="info" data-tip="For leaving the game running unattended. Ticks itself off as the save shows each step done; switch back to Active when you're playing.">i</span></h2><div id="afk"></div></section>
+    <section id="sec-main" hidden><h2>🏆 Main goal</h2><div id="main"></div></section>
+    <section id="sec-plan" hidden><h2>🧭 What to play</h2><div id="plan"></div></section>
+    <section id="sec-daily" hidden><h2>📅 Daily quests <span class="count" id="n-daily"></span><span class="sub" id="daily-sub"></span></h2><div id="daily"></div></section>
+    <section id="sec-focus" hidden><h2>📌 Focus <span class="count" id="n-focus"></span></h2><div id="focus"></div></section>
+    <section><h2>⚡ Do now <span class="count" id="n-now"></span></h2><div id="now"></div></section>
+    <section><h2>🎯 Next up <span class="count" id="n-next"></span></h2><div id="next"></div>
+      <details id="more-wrap"><summary>show all remaining goals</summary>
+        <div class="filters" id="filters"></div><div id="all"></div></details>
+    </section>
+  </div>
+  <div>
+    <section id="sec-gulls" hidden><h2>🐦 Seagulls — what each should hold <span class="info" id="gulls-info">i</span></h2><div id="gulls"></div></section>
+    <section id="sec-arts" hidden><h2>🦜 Parrot artifacts <span class="info" id="arts-info">i</span></h2><div id="arts"></div></section>
+    <section id="sec-exp" hidden><h2>⚔️ Expedition bosses <span class="info" id="bosses-info">i</span></h2><div id="bosses"></div></section>
+    <section><h2>📊 Status <span class="info" data-tip="ETAs use your measured income over the last hour; they get better the longer the app runs while you play.">i</span></h2><div id="stats"></div></section>
+    <section><h2>✅ Completed <span class="count" id="n-done"></span></h2><div id="done"></div></section>
+    <section id="sec-dismissed" class="slim" hidden><details id="dis-wrap"><summary style="margin:0">🙈 Dismissed (<span id="n-dis"></span>) — click to show / restore</summary><div id="dismissed"></div></details></section>
+  </div>
+</main>
+<div id="toast"></div>
+<div id="tip" hidden></div>
+<script>
+const $ = (id) => document.getElementById(id);
+let mode = localStorage.getItem("mode") || "active", afkHours = +(localStorage.getItem("afkHours") || 7);
+let state = null, filter = "All", seenDone = new Set(JSON.parse(localStorage.getItem("seenDone") || "[]"));
+
+function fmt(n) {
+  if (n == null || !isFinite(n)) return "?";
+  const a = Math.abs(n);
+  const units = [[1e33,"Dc"],[1e30,"No"],[1e27,"Oc"],[1e24,"Sp"],[1e21,"Sx"],[1e18,"Qi"],[1e15,"Qa"],[1e12,"T"],[1e9,"B"],[1e6,"M"],[1e3,"K"]];
+  for (const [d, s] of units) if (a >= d) return (n / d).toFixed(2) + s;
+  return a >= 10 ? n.toFixed(0) : (+n.toFixed(2)).toString();
+}
+function fmtEta(g) {
+  if (g.action_now) return "now";
+  if (g.extra && g.extra.held) return typeof g.extra.held === "string" ? g.extra.held : "later";
+  if (g.eta_s == null) return "?";
+  const s = g.eta_s;
+  if (s < 90) return Math.max(1, Math.round(s)) + "s";
+  if (s < 5400) return Math.round(s / 60) + "m";
+  if (s < 172800) return (s / 3600).toFixed(1) + "h";
+  return (s / 86400).toFixed(1) + "d";
+}
+function ago(t) {
+  const s = Date.now() / 1000 - t;
+  if (s < 90) return Math.round(s) + "s ago";
+  if (s < 5400) return Math.round(s / 60) + "m ago";
+  if (s < 172800) return (s / 3600).toFixed(1) + "h ago";
+  return new Date(t * 1000).toLocaleDateString();
+}
+const esc = (s) => String(s ?? "").replace(/[&<>"]/g, (c) => ({ "&":"&amp;", "<":"&lt;", ">":"&gt;", '"':"&quot;" }[c]));
+
+// Levelled upgrades ship their effectDesc as game JS source, e.g. e=>`${e}x`; preview current -> target.
+const effCache = {};
+function effectPreview(g) {
+  const src = g.extra && g.extra.effectDescSrc;
+  if (!src) return "";
+  try {
+    const f = effCache[src] || (effCache[src] = new Function("return (" + src + ")")());
+    const lv = g.extra.level, to = lv + Math.max(1, g.extra.levels_affordable || 0);
+    return `${esc(f(lv))} → ${esc(f(to))}`;
+  } catch { return ""; }
+}
+
+// First sentence of a detail (not split inside numbers like "x1.5" or "~1.2 h").
+function splitDetail(d) {
+  d = String(d ?? "").trim();
+  const m = d.match(/^(.{12,}?[.!?])\s+(?=[A-Z✓✗("“])/);
+  return m ? [m[1], d] : [d, d];
+}
+// Tooltip text: one sentence per line so long explanations are easy to scan.
+const tipText = (d) => String(d ?? "").replace(/([.!?])\s+(?=[A-Z✓✗("“])/g, "$1\n");
+const opened = new Set();
+function toggleOpen(id) { opened.has(id) ? opened.delete(id) : opened.add(id); render(); }
+
+function goalRow(g, opts = {}) {
+  const pinned = state.pinned.includes(g.id), dismissed = state.dismissed.includes(g.id);
+  const eff = effectPreview(g);
+  const pct = Math.round((g.progress || 0) * 100);
+  return `<div class="goal ${g.action_now ? "now" : ""}">
+    <div class="box" title="${g.action_now ? "ready now" : "in progress"}"></div>
+    <div>${["Main", "Plan", "Daily", "AFK"].includes(g.category) ? "" : `<span class="cat">${esc(g.category)}</span>`}<span class="title">${esc(g.title)}</span>${eff ? ` <span class="eff">(${eff})</span>` : ""}</div>
+    <div class="right"><span class="eta ${g.action_now ? "now" : ""}">${fmtEta(g)}</span>
+      <span class="btns"><button class="${pinned ? "on" : ""}" onclick="act('pin','${g.id}')" title="pin to Focus">📌</button><button onclick="act('dismiss','${g.id}')" title="${dismissed ? "restore" : "hide this suggestion"}">${dismissed ? "↩" : "✕"}</button></span></div>
+    ${detailHtml(g)}
+    ${!g.action_now && pct > 0 ? `<div class="bar" title="${pct}%"><i style="width:${pct}%"></i></div>` : ""}
+  </div>`;
+}
+
+function detailHtml(g) {
+  if (!g.detail) return "";
+  const [short, full] = splitDetail(g.detail);
+  const more = short !== full || full.length > 110;
+  if (!more) return `<div class="detail">${esc(full)}</div>`;
+  return `<div class="detail tipped ${opened.has(g.id) ? "open" : ""}" data-tip="${esc(tipText(full))}" onclick="toggleOpen('${g.id}')">`
+    + `<span class="s">${esc(short)}${short !== full ? " …" : ""}</span><span class="f">${esc(tipText(full))}</span></div>`;
+}
+
+function render() {
+  const s = state;
+  const resEl = $("resources");
+  resEl.innerHTML = Object.values(s.resources).map(r =>
+    `<div class="res"><small>${esc(r.name)}</small><b>${fmt(r.have)}</b><small>${r.rate ? "+" + fmt(r.rate) + "/h" : "rate: measuring…"}</small></div>`).join("");
+  const age = s.savedAt ? Math.round(Date.now() / 1000 - s.savedAt) : null;
+  $("status").innerHTML = (s.error ? `<span class="err">${esc(s.error)}</span><br>` : "") +
+    (age != null ? `save ${age}s old · ` : "") + `updated ${new Date(s.now * 1000).toLocaleTimeString()}`;
+
+  const dismissed = new Set(s.dismissed), pinned = new Set(s.pinned);
+  const own = g => g.category === "Plan" || g.category === "Daily" || g.category === "Main" || g.category === "AFK";
+  const afk = mode === "afk";
+  $("m-active").className = afk ? "" : "on"; $("m-afk").className = afk ? "on" : "";
+  $("afkh").hidden = !afk; $("afk-hours").value = afkHours;
+  const afkG = s.goals.filter(g => g.category === "AFK" && !dismissed.has(g.id))
+    .sort((a, b) => ((a.extra || {}).afk_order || 0) - ((b.extra || {}).afk_order || 0));
+  $("sec-afk").hidden = !afk || !afkG.length;
+  $("afk").innerHTML = afkG.map(g => goalRow(g)).join("");
+  $("n-afk").textContent = afkG.filter(g => g.action_now).length;
+  const mainG = s.goals.filter(g => g.category === "Main" && !dismissed.has(g.id));
+  $("sec-main").hidden = !mainG.length;
+  $("main").innerHTML = mainG.map(g => goalRow(g)).join("");
+  const plan = s.goals.filter(g => g.category === "Plan" && !dismissed.has(g.id));
+  const daily = s.goals.filter(g => g.category === "Daily" && !dismissed.has(g.id));
+  $("sec-plan").hidden = !plan.length || afk;
+  $("plan").innerHTML = plan.map(g => goalRow(g)).join("");
+  const openDaily = daily.filter(g => !g.id.startsWith("quest:daily_done"));
+  $("sec-daily").hidden = !daily.length;
+  $("sec-daily").classList.toggle("slim", !openDaily.length);
+  $("daily").innerHTML = openDaily.map(g => goalRow(g)).join("");
+  $("n-daily").textContent = openDaily.length ? daily.filter(g => g.id.startsWith("quest:daily:")).length : "";
+  const doneD = daily.find(g => g.id.startsWith("quest:daily_done"));
+  $("daily-sub").textContent = !openDaily.length && doneD ? "— " + doneD.title.replace(/^All daily quests done\s*[—-]\s*/i, "all done · ") : "";
+  $("daily-sub").dataset.tip = !openDaily.length && doneD ? tipText(doneD.detail) : "";
+  const live = s.goals.filter(g => !dismissed.has(g.id) && !own(g));
+  const focus = s.goals.filter(g => pinned.has(g.id));
+  const now = live.filter(g => g.action_now && !pinned.has(g.id));
+  const rest = live.filter(g => !g.action_now && !pinned.has(g.id));
+  $("sec-focus").hidden = !focus.length;
+  $("focus").innerHTML = focus.map(g => goalRow(g)).join("");
+  $("n-focus").textContent = focus.length;
+  $("now").innerHTML = now.map(g => goalRow(g)).join("") || `<div class="empty">Nothing ready — keep playing, things will show up here as they become affordable.</div>`;
+  $("n-now").textContent = now.length;
+  $("next").innerHTML = rest.slice(0, 10).map(g => goalRow(g)).join("") || `<div class="empty">No pending goals.</div>`;
+  $("n-next").textContent = rest.length;
+
+  const cats = ["All", ...new Set(rest.map(g => g.category))];
+  $("filters").innerHTML = cats.map(c => `<button class="${c === filter ? "on" : ""}" onclick="setFilter('${c}')">${esc(c)}</button>`).join("");
+  $("all").innerHTML = rest.slice(10).filter(g => filter === "All" || g.category === filter).map(g => goalRow(g)).join("");
+
+  renderBosses();
+  renderGulls();
+  renderArts();
+
+  const st = s.stats;
+  const rows = [
+    ["Evolution / Rebirbs", `${st.evolution} / ${st.rebirbs}`],
+    ["Fishing level", st.fishingLevel],
+    ["Fish/h now", fmt(st.fishPerHour)],
+    ["Fish/h best buffs", fmt(st.bestFishPerHour)],
+    ["Fish/h measured", st.fishRate ? fmt(st.fishRate) : "measuring…"],
+    ["Aquarium points", st.aquariumPoints],
+    ["History", st.historyMinutes ? Math.round(st.historyMinutes) + " min" : "just started"],
+  ];
+  $("stats").innerHTML = `<div class="stats">` + rows.map(([k, v]) => `<div class="stat"><span>${k}</span><span>${esc(v)}</span></div>`).join("") + `</div>`;
+
+  const doneRow = c => `<div class="done-item"><div class="goal done" style="display:contents"><div class="box"></div></div>
+     <span><span class="cat">${esc(c.category)}</span>${esc(c.title)}</span><time>${ago(c.completed_at)}</time></div>`;
+  const moreOpen = $("done-more") && $("done-more").open;
+  const seenT = new Set();                       // the same action can complete under two categories (e.g. AFK + Desert)
+  const doneList = s.completed.filter(c => !seenT.has(c.title) && seenT.add(c.title));
+  $("done").innerHTML = (doneList.slice(0, 5).map(doneRow).join("")
+     + (doneList.length > 5 ? `<details id="done-more" ${moreOpen ? "open" : ""}><summary>${doneList.length - 5} older</summary>${doneList.slice(5).map(doneRow).join("")}</details>` : ""))
+     || `<div class="empty">Completed goals appear here automatically.</div>`;
+  $("n-done").textContent = doneList.length;
+
+  const dis = s.goals.filter(g => dismissed.has(g.id));
+  $("sec-dismissed").hidden = !dis.length;
+  $("dismissed").innerHTML = dis.map(g => goalRow(g)).join("");
+  $("n-dis").textContent = dis.length;
+
+  for (const c of s.completed) {
+    const key = c.id + "@" + c.completed_at;
+    if (!seenDone.has(key)) { seenDone.add(key); if (Date.now() / 1000 - c.completed_at < 600) toast("✅ " + c.title); }
+  }
+  localStorage.setItem("seenDone", JSON.stringify([...seenDone].slice(-300)));
+}
+
+function toast(msg) {
+  const el = document.createElement("div");
+  el.className = "toast"; el.textContent = msg;
+  $("toast").appendChild(el);
+  setTimeout(() => el.remove(), 8000);
+}
+function setFilter(c) { filter = c; render(); }
+function setMode(m) { mode = m; localStorage.setItem("mode", m); if (state) render(); }
+function setHours(v) { afkHours = Math.max(1, Math.min(16, +v || 7)); localStorage.setItem("afkHours", afkHours); load(true); }
+async function act(kind, id) {
+  await fetch(`/api/${kind}?id=${encodeURIComponent(id)}`, { method: "POST" });
+  load(true);
+}
+let loading = false;
+async function load(force = false) {
+  if (loading && !force) return;   // a refresh can take a few seconds: don't stack polls
+  loading = true;
+  try {
+    const r = await fetch(`/api/state?afk=${afkHours}` + (force ? "&force=1" : ""));
+    const j = await r.json();
+    if (j.error && !j.goals) throw new Error(j.error);
+    state = j; render();
+  } catch (e) {
+    $("status").innerHTML = `<span class="err">server unreachable: ${esc(e.message)}</span>`;
+  } finally {
+    loading = false;
+  }
+}
+// One floating tooltip for every [data-tip] element (rows re-render every 10 s, so delegate from document).
+const tip = $("tip");
+function placeTip(e) {
+  const w = tip.offsetWidth, h = tip.offsetHeight;
+  let x = e.clientX + 14, y = e.clientY + 16;
+  if (x + w > innerWidth - 8) x = Math.max(8, innerWidth - w - 8);
+  if (y + h > innerHeight - 8) y = Math.max(8, e.clientY - h - 12);
+  tip.style.left = x + "px"; tip.style.top = y + "px";
+}
+document.addEventListener("mouseover", (e) => {
+  const h = e.target.closest("[data-tip]");
+  if (!h || h.classList.contains("open") || !h.dataset.tip) { tip.hidden = true; return; }
+  tip.textContent = h.dataset.tip; tip.hidden = false; placeTip(e);
+});
+document.addEventListener("mousemove", (e) => { if (!tip.hidden) placeTip(e); });
+document.addEventListener("scroll", () => { tip.hidden = true; }, true);
+
+load();
+setInterval(load, 10000);
+setInterval(renderBosses, 1000);
+
+function renderGulls() {
+  const sg = state && state.seagulls; const gs = (sg && sg.gulls) || [];
+  $("sec-gulls").hidden = !gs.length;
+  if (!gs.length) return;
+  const DOC = { balanced: ["Balanced", "Normal speed, no rerolls."],
+               hunter: ["Hunter", "Rerolls 72% of below-rare catches, but fishes 1.3x slower."],
+               training: ["Training", "Faster gull XP and Sparrow share; rare+ catches get worse."] };
+  const cap = (v) => String(v ?? "").replace(/^./, (c) => c.toUpperCase());
+  const slot = (g, k, label, wide = false, nice = (v) => v, extra = "") => {
+    const chg = g.change.includes(k), v = nice(g.rec[k]);
+    const tip = (chg ? `Change to: ${v}\nNow: ${nice(g.now[k])}` : `${label}: ${v} ✓ (already set)`) + (extra ? "\n" + extra : "");
+    return `<div class="slot ${wide ? "wide" : ""} ${chg ? "chg" : ""}" data-tip="${esc(tip)}"><small>${label}</small>${esc(v)}${chg ? " ←" : ""}</div>`;
+  };
+  $("gulls").innerHTML = gs.map(g => {
+    const doc = g.specialist
+      ? `<div class="slot wide" data-tip="${esc("The Specialist only catches rare or better, fishes 2.5x slower and always uses Balanced.")}"><small>Doctrine</small>Balanced (Specialist)</div>`
+      : slot(g, "doctrine", "Doctrine", true, (v) => (DOC[v] || [cap(v)])[0], (DOC[g.rec.doctrine] || [, ""])[1]);
+    const rows = `${doc}${slot(g, "rod", "Rod", false, (v) => String(v).replace(/ rod$/i, ""))}${slot(g, "bait", "Bait", false, cap,
+        g.bait_left != null ? `Bait left: ${fmt(g.bait_left)} (shared between gulls, used per catch)` : "")}`
+      + `${slot(g, "hook", "Hook", false, (v) => String(v).replace(/ Hook$/, ""))}${slot(g, "lure", "Lure", false, (v) => String(v).replace(/ Lure$/, ""))}`
+      + slot(g, "route", "Location", true);
+    const tg = g.targets.length
+      ? "Targets: " + g.targets.map(t => `<span class="tipped" style="cursor:help;border-bottom:1px dotted var(--mute)" data-tip="${esc(`${t.rarity}, ${t.why}\n~1 in ${t.one_in ? fmt(t.one_in) : "?"} catches`)}">${esc(t.name)}</span>`).join(" · ")
+      : "Nothing left to target here: Training doctrine for XP and Sparrow share.";
+    return `<div class="gull"><h3>Gull ${g.index}${g.specialist ? " · Specialist" : ""}
+      ${g.change.length ? `<span class="count" style="background:var(--now);color:#000">change ${g.change.length}</span>` : `<span class="count">✓ set</span>`}</h3>
+      <div class="grid">${rows}</div><div class="tg">${tg}</div></div>`;
+  }).join("");
+  $("gulls-info").dataset.tip = tipText((sg.focus ? sg.focus + "\n\n" : "") + `Routes open: ${(sg.routes || ["Bridge"]).join(", ")}`
+    + (sg.scout_gull ? " (Expedition floors fish 18–34% slower, use no bait, and only catch that floor's fish)" : " (Expedition routes need Scout Gull)")
+    + ". Hunter rerolls 72% of below-rare catches but fishes 1.3x slower; Training makes rare+ catches worse. Updates as your needs change.");
+}
+
+function renderArts() {
+  const A = state && state.artifacts;
+  $("sec-arts").hidden = !A || !A.stages;
+  if (!A || !A.stages) return;
+  const EFF = { focused_assault: "+4% damage per hit, up to 7 hits", redline_fury: "up to +24% damage as your HP drops (70% → 20%)",
+    opening_strike: "+45% damage while the target is above 85% HP", resonant_recovery: "up to +50% regen as your HP drops (60% → 20%)",
+    combat_regen_relief_10: "in-combat regen penalty reduced by 20%", scale_per_floor: "+8% damage and HP per floor past 1 (+12% with 2)",
+    scale_per_artifact: "+8% damage per other equipped artifact (+12% with 2)", storm_chain: "every 6th hit chains to nearby enemies (not the target)",
+    hunter_momentum_3s: "+20% attack speed for 3 s after a kill", splitter_haste_5th_3s: "+30% attack speed for 3 s after every 5th hit",
+    sp_triple_jackpot: "10% chance (15% with 2) of triple SP", sp_gain_10: "+10% SP", sp_gain_15: "+15% SP", loot_aura_chance_5: "+5% aura loot chance" };
+  const have = new Map((A.equipped || []).map(x => [x.name, x.count]));
+  const chips = (L, mark) => `<div class="chips">${(L || []).map(x => {
+    const chg = mark && (have.get(x.name) || 0) < x.count;
+    const tip = `${x.name} (${x.rarity}${x.infusion ? `, infused +${x.infusion}` : ""})${x.effect ? "\n" + (EFF[x.effect] || x.effect) : ""}`
+      + (chg ? `\nEquip ${x.count - (have.get(x.name) || 0)} more` : "");
+    return `<span class="chip r-${x.rarity} ${chg ? "chg" : ""}" data-tip="${esc(tip)}">${x.count > 1 ? x.count + "× " : ""}${esc(x.name)}</span>`;
+  }).join("")}</div>`;
+  const pct = (g) => g == null ? "" : (g > 0.005 ? `+${Math.round(g * 100)}%` : "same");
+  const cur = A.stages.find(s => s.current) || A.stages[A.stages.length - 1];
+  const block = (obj, label, what) => `
+    <div class="arow"><small>${label}: own</small>${chips(cur[obj + "Owned"], true)}<span class="again" data-tip="${esc(what + " vs what you have equipped now")}">${pct(cur[obj + "OwnedGain"])}</span></div>
+    ${cur[obj + "OwnedAlt"] ? `<div class="arow"><small>${label}: or</small>${chips(cur[obj + "OwnedAlt"].items, true)}<span class="again" data-tip="${esc("A quite different set that's about as good (within 3%), by the model. Either is fine.")}">${(cur[obj + "OwnedAlt"].vs * 100).toFixed(1)}%</span></div>` : ""}
+    <div class="arow"><small>${label}: ideal</small>${chips(cur[obj], false)}<span class="again" data-tip="${esc("Best possible with artifacts up to " + A.access + " (you'd need to find the ones you don't have). " + what)}">${pct(cur[obj + "IdealGain"])}</span></div>`;
+  const others = A.stages.map(s => `<tr><td>${esc(s.label)}${s.current ? " ◀ you" : ""}</td><td>${chips(s.push)}</td><td>${chips(s.farm)}</td></tr>`).join("");
+  $("arts").innerHTML = `<div class="arow"><small>equipped</small>${chips(A.equipped, false)}<span class="again">${A.slots} slots</span></div>`
+    + block("push", "Bosses", "Toughest boss you can beat") + block("farm", "Farm", "SP per minute on your farm floor")
+    + `<details><summary style="font-size:12px">every stage of the game</summary><table class="astage"><tr><td></td><td>Bosses</td><td>Farm</td></tr>${others}</table></details>`;
+  $("arts-info").dataset.tip = tipText(`Slots: 3, +1 at Parrot Rebirb I, +1 at Rebirb II; only 2 copies of an artifact count. `
+    + `Floor 1 drops commons, Floor 2 up to uncommon, Floor 3+ up to legendary; "ideal" only uses rarities you've found (up to ${A.access}). `
+    + `Bosses = strongest duel (Storm Locket and Lone Strider do nothing there). Farm = SP/min on Floor ${A.farmBand.floor}: kill speed `
+    + `(assumes 2 enemies near the target for Storm Locket) × SP bonuses, and must still beat that floor. `
+    + `Both use your current gear, Temper and skill points, with the skill split re-optimised for each set. Orange = equip this.`);
+}
+
+function mmss(sec) { sec = Math.max(0, Math.round(sec)); return `${Math.floor(sec / 60)}:${String(sec % 60).padStart(2, "0")}`; }
+function renderBosses() {
+  const s = state; if (!s || !s.expedition) return;
+  const ex = s.expedition, now = Date.now();
+  $("sec-exp").hidden = !ex.bosses.length;
+  const rows = ex.bosses.map(b => {
+    const left = b.bossReadyAt ? (b.bossReadyAt - now) / 1000 : 0;
+    const boss = b.clears === 0 ? `<span style="color:var(--warn,#f5b041)">not beaten yet</span>`
+      : left > 0 ? `respawns in ${mmss(left)} <span style="opacity:.7">(portal open)</span>` : `<b style="color:var(--ok,#58d68d)">ready</b>`;
+    const el = b.elitesCooling ? ` · ${b.elitesCooling} elite group${b.elitesCooling > 1 ? "s" : ""} back in ${mmss((b.elitesNextAt - now) / 1000)}` : "";
+    const f = ex.farm[b.floor];
+    const farm = f ? ` · ~${fmt(f.spPerMinute)} SP/min` : "";
+    return `<div class="stat"><span>F${b.floor} ${esc(b.boss)} <span style="opacity:.6">×${b.clears}</span></span><span>${boss}${el}${farm}</span></div>`;
+  });
+  $("bosses").innerHTML = rows.join("");
+  $("bosses-info").dataset.tip = `Bosses respawn ${ex.bossRespawnS / 60} min after a kill, elites ${ex.eliteRespawnS / 60} min`
+    + `${ex.bossRespawnS < 480 ? "" : " (halved after Parrot Rebirb II)"}.\nRotate: kill whichever boss is ready, then farm elites/trash on your best floor until the next timer.\nTimers update when the game saves (~60 s).`;
+}
+</script>
+</body>
+</html>
