@@ -174,6 +174,14 @@ def hybrid_value(h: dict, fish_db: dict) -> tuple[str, float] | None:
     return beff(dom)["type"], hybrid_mult(dom, oth, h["rarity"], bool(h.get("shiny")))
 
 
+def is_legacy(h: dict, fish_db: dict) -> bool:
+    """A hybrid whose parents share a buff (e.g. two Midas Fish): the Dec 25 update stopped such pairs from being bred
+    (can_pair), but existing ones keep working. It can't be made again, so it's never suggested for replacing."""
+    a = fish_db.get(h.get("parentAId")) or fish_db.get(str(h.get("parentAId")).removesuffix("__shiny"))
+    b = fish_db.get(h.get("parentBId")) or fish_db.get(str(h.get("parentBId")).removesuffix("__shiny"))
+    return bool(a and b and beff(a) and beff(b) and not can_pair(a, b))
+
+
 def lineage_score(h: dict) -> int:
     return RARITIES.index(h["rarity"]) * 100 + int(h.get("lineagePoints") or 0) if h["rarity"] in RARITIES else 999
 

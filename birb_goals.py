@@ -878,6 +878,186 @@ def hours_txt(h: float) -> str:
     return f"{h:.1f} h" if h < 10 else f"{h:.0f} h" if h < 72 else f"{fmt(h / 24)} days"
 
 
+def hm_time(ctx: dict, fid: str, b: dict, n: int = 1, gain: float | None = None) -> dict:
+    """Hours of your own fishing for n more of fid with setup b (90% odds), without and with Hook Memory targeting
+    it (from its current misses if it's the target already; `gain` overrides the per-catch gain, e.g. with the
+    Prismatic Lens). Running Fishing Luck contract buffs count for the hours they have left (one-off catches).
+    worth = the bonus at least halves the time."""
+    hm = fm.hm_state(ctx["save"])
+    g = hm["gain"] if gain is None else gain
+    cph = max(1e-9, b["per_hour"] / b["p"])                  # casts per hour
+    m = hm["misses"] if hm["target"] == fid else 0
+    luck = fm.luck_buffs(ctx["save"]) if n == 1 else []
+    if luck:
+        segs, prev = [], 0.0
+        for h_left, L in luck:
+            segs.append((fm.setup_p(ctx["setup"], b, fid, L), (h_left - prev) * cph))
+            prev = h_left
+        segs.append((b["p"], math.inf))
+        h0, h1 = fm.casts_segments(segs, 0) / cph, fm.casts_segments(segs, g, m) / cph
+        base0 = fm.casts_for(1, b["p"]) / cph
+        worth = base0 >= fm.HM_MIN_SPEEDUP * fm.hm_casts(b["p"], g) / cph and base0 > 1
+    else:
+        h0 = fm.casts_for(n, b["p"]) / cph
+        h1 = fm.hm_casts(b["p"], g, m, n) / cph
+        worth = h0 >= fm.HM_MIN_SPEEDUP * h1 and h0 > 1
+    return {"h0": h0, "h1": h1, "worth": worth, "owned": hm["owned"], "is_target": hm["target"] == fid,
+            "luck_h": luck[-1][0] if luck else 0.0, "h": h1 if hm["owned"] and worth else h0}
+
+
+def hm_txt(t: dict) -> str:
+    """'~72 h with Hook Memory on it (~1.42K h without)' / '... once Hook Memory is unlocked'."""
+    lk = (f", counting your Fishing Luck buff (~{hours_txt(t['luck_h'])} left)"
+          if t.get("luck_h") else "")
+    if not t["worth"]:
+        return f"~{hours_txt(t['h0'])} of your own fishing for 90% odds" + lk
+    if t["owned"]:
+        return (f"~{hours_txt(t['h1'])} of your own fishing for 90% odds with Hook Memory "
+                f"{'on it' if t['is_target'] else 'set to it'} (~{hours_txt(t['h0'])} without){lk}")
+    return f"~{hours_txt(t['h0'])} of your own fishing for 90% odds (~{hours_txt(t['h1'])} once Hook Memory is unlocked){lk}"
+
+
+def _fish_setup(ctx: dict, fid: str) -> tuple[dict | None, int]:
+    """Best own setup for fid and its Expedition floor (0 = Bridge / Nest River)."""
+    s: fm.Setup = ctx["setup"]
+    f = fm.FISH.get(fid) or {}
+    fl = int(f.get("expeditionFloor") or 0) if f.get("type") == "expedition" and (f.get("expeditionFloor") or 0) < 1000 else 0
+    rows = fm.expedition_setup_for(s, fid) if fl else fm.best_setup_for(s, fid)
+    return (rows[0] if rows else None), fl
+
+
+def fish_source(ctx: dict, fid: str, need: int) -> tuple[str, float | None]:
+    """Where to get `need` more of a cost fish: best own setup with odds and time for 90% odds (with Hook Memory
+    once it's unlocked and worth it), plus the Seagull route when one exists. Returns (text, hours or None;
+    None also while the fish is only worth farming with Hook Memory and it isn't unlocked)."""
+    s: fm.Setup = ctx["setup"]
+    f = fm.FISH.get(fid) or {}
+    b, fl = _fish_setup(ctx, fid)
+    if not b:
+        return (f"can't catch {fm.name(fid)} yet: {fm.catch_block(s, fid)}", None)
+    ht = hm_time(ctx, fid, b, need)
+    hrs = ht["h"] if (ht["owned"] or not ht["worth"]) else None
+    where = ("in " if fl in fm.FLOOR_TITLE else "on ") + fm.floor_label(fl) if fl else "at the Bridge"
+    gate = floor_gate(ctx, fl) if fl else None
+    txt = (f"{fm.name(fid)} ({f.get('rarity', '')}) bites {where}: {gear_txt(b)}, {hm_txt(ht)}"
+           + (f" (first: {gate})" if gate else ""))
+    if fl in fm.SEAGULL_FLOORS:
+        txt += (f"; a Seagull on the {sgm.route_name(f'expedition_f{fl}')} route fishes the same pool{'' if 'd_desert_scout_gull' in s.upgrades else ' (needs Scout Gull)'}, "
+                f"but the Seagull panel only sends one there when it beats the Bridge targets")
+    return txt, hrs
+
+
+def hm_candidates(ctx: dict) -> list[dict]:
+    """Fish you still need (a new Aquarium species with no copy, or a crafting cost) that Hook Memory at least halves
+    the time for, fastest-with-Hook-Memory first. Each: fid, name, b (setup), where, n, t (hm_time)."""
+    if "_hm" in ctx:
+        return ctx["_hm"]
+    s: fm.Setup = ctx["setup"]
+    need = fm.needed_counts(s)
+    out = []
+    for f in fm.GD["fish"]:
+        fid = f["id"]
+        if (f.get("expeditionFloor") or 0) >= 1000:
+            continue
+        left = max(0, need.get(fid, 0) - s.inventory.get(fid, 0))
+        new = fid not in s.in_aquarium and s.inventory.get(fid, 0) == 0 and not fm.reserved_count(s, fid)
+        n = left or (1 if new else 0)
+        if not n:
+            continue
+        b, fl = _fish_setup(ctx, fid)
+        if not b or (fl and floor_gate(ctx, fl)):
+            continue
+        ht = hm_time(ctx, fid, b, n)
+        if ht["worth"]:
+            out.append({"fid": fid, "name": f["name"], "b": b, "where": gear_item(fid, b)["where"], "n": n, "t": ht,
+                        "why": f"need {left} more for crafting" if left else "new Aquarium species"})
+    out.sort(key=lambda c: c["t"]["h1"])
+    ctx["_hm"] = out
+    return out
+
+
+def apply_hook_memory(ctx: dict, rates: dict, goals: list[Goal]) -> list[Goal]:
+    """Hook Memory (Fish Market workshop): one target fish gets +0.01% roll weight per other fish you catch where it can
+    bite, reset when you catch it — huge for 1-in-millions fish, nothing for common ones. Before it's unlocked, farming
+    those fish waits for it (the unlock goal lists what it speeds up); once owned, suggest the target: one that bites
+    where your next rod sends you, else the fastest one, and keep a target that's already building a bonus."""
+    cands = hm_candidates(ctx)
+    if not cands:
+        return goals
+    hm = fm.hm_state(ctx["save"])
+    by_fid = {c["fid"]: c for c in cands}
+    lst = "; ".join(f"{c['name']} at {c['where']} (~{hours_txt(c['t']['h0'])} → ~{hours_txt(c['t']['h1'])})" for c in cands[:6])
+    for g in goals:
+        ids = (g.check or {}).get("ids") or []
+        if not g.id.startswith("aq:catch:") or not any(i in by_fid for i in ids):
+            continue
+        worthy = [by_fid[i] for i in ids if i in by_fid]
+        if not hm["owned"]:
+            if len(worthy) == len(ids):
+                g.title += " (after Hook Memory)"
+                g.action_now = False
+                g.extra = {**(g.extra or {}), "penalty": max((g.extra or {}).get("penalty", 0), 10), "held": "locked"}
+                g.detail = ("Not worth farming before Hook Memory (Fish Market workshop): it cuts "
+                            + ", ".join(f"{c['name']} from ~{hours_txt(c['t']['h0'])} to ~{hours_txt(c['t']['h1'])}" for c in worthy)
+                            + ". " + g.detail)
+        else:
+            g.detail += " With Hook Memory set to it: " + ", ".join(
+                f"{c['name']} ~{hours_txt(c['t']['h1'])} (~{hours_txt(c['t']['h0'])} without)" for c in worthy) + "."
+            if len(worthy) == len(ids):
+                g.eta_s = max(c["t"]["h1"] for c in worthy) * 3600
+    ws = ((ctx["save"].get("fishing") or {}).get("abyssalWorkshop")) or {}
+    for g in goals:                                  # Prismatic Lens / Lens Polish: what the bigger gain saves
+        if not g.id.startswith(("hooks:lens:", "hooks:polish:")):
+            continue
+        pol = int(num(ws.get("lensPolish")))
+        g1 = 2e-4 if g.id.startswith("hooks:lens:") else 2e-4 + 2e-5 * (pol + 1)
+        g0 = 1e-4 if g.id.startswith("hooks:lens:") else 2e-4 + 2e-5 * pol
+        rows = [(c, hm_time(ctx, c["fid"], c["b"], c["n"], g0)["h1"], hm_time(ctx, c["fid"], c["b"], c["n"], g1)["h1"])
+                for c in cands]
+        rows = sorted((r for r in rows if r[1] - r[2] >= 0.5), key=lambda r: r[2] - r[1])
+        saved = sum(a_ - b_ for _, a_, b_ in rows)
+        if saved <= 0:
+            continue
+        g.detail += (f" Payoff: Hook Memory's gain +{g0 * 100:.3g}% → +{g1 * 100:.3g}% per catch cuts your rare-fish hunts by "
+                     f"~{hours_txt(saved)} in total: " + "; ".join(f"{c['name']} ~{hours_txt(a_)} → ~{hours_txt(b_)}"
+                                                              for c, a_, b_ in rows[:5]) + ".")
+        g.extra = {**(g.extra or {}), "bonus": (g.extra or {}).get("bonus", 0) + min(15, saved / 10)}
+    if not hm["owned"]:
+        ug = next((g for g in goals if g.id.startswith("hooks:memory:")), None)
+        if ug:
+            ug.detail += f" Fish it speeds up that you still need: {lst}."
+            ug.extra = {**(ug.extra or {}), "bonus": (ug.extra or {}).get("bonus", 0) + 5}
+        return goals
+    # which target: one that bites where your next rod sends you (its bonus builds while you fish there)
+    rod = next((g for g in goals if g.id.startswith("fish:rod:") and not g.id.endswith(":locked")), None)
+    spots = {x["where"] for x in ((rod.extra or {}).get("gear") or [])} if rod else set()
+    here = [c for c in cands if c["where"] in spots]
+    pick = (here or cands)[0]
+    cur = by_fid.get(hm["target"])
+    if cur and hm["misses"] > 0 and (not here or cur in here):
+        pick = cur                                   # don't throw away a bonus that's building
+    if hm["target"] == pick["fid"]:
+        return goals
+    curname = fm.name(hm["target"]) if hm["target"] else "nothing"
+    others = [c for c in cands if c is not pick]
+    detail = (f"Fish Market workshop → Hook Memory → choose {pick['name']} ({pick['why']}, {pick['where']}): "
+              f"{hm_txt(pick['t'])}. Each other fish you catch while it can bite adds +{hm['gain'] * 100:.2g}% to its "
+              f"weight, with no cap, and catching it resets the bonus, so it pays off on 1-in-millions fish, not "
+              f"common ones. Now set to {curname}"
+              + (f" (+{hm['misses'] * hm['gain'] * 100:.3g}% built up, lost if you switch)" if hm["misses"] else "") + ". "
+              + (f"It bites where your next rod sends you ({pick['where']}), so the bonus builds while you fish there. "
+                 if here else "")
+              + ("Later targets: " + "; ".join(f"{c['name']} at {c['where']} (~{hours_txt(c['t']['h1'])})" for c in others[:6]) + "."
+                 if others else ""))
+    goals.append(Goal(id=f"hooks:target:{pick['fid']}", category="Fishing",
+                      title=f"Fish Market workshop: set Hook Memory to {pick['name']}"
+                            + (f" (while you fish {pick['where']})" if here else ""),
+                      detail=detail, eta_s=0.0, action_now=True, progress=0.9,
+                      check={"kind": "path_eq", "path": ["fishing", "abyssalWorkshop", "memoryTargetId"], "value": pick["fid"]},
+                      extra={"bonus": 20, "cost": 0, "free": True}))
+    return goals
+
+
 def floor_gate(ctx: dict, fl: int) -> str | None:
     """What stops you fishing on Expedition floor fl yourself (None = you can go there)."""
     sv, steps = ctx["save"], []
@@ -892,43 +1072,53 @@ def gen_manual_floor_fish(ctx: dict) -> list[Goal]:
     """Species that only bite on a floor seagulls can't visit (Vigil Woods): catch one by hand for the Aquarium.
     Rod-cost fish there are handled by the rod goal; a copy already in your bag is handled by the donate goal."""
     s: fm.Setup = ctx["setup"]
+    hm_owned = fm.hm_state(ctx["save"])["owned"]
     out, by_floor = [], {}
     for f in fm.GD["fish"]:
-        fl = fm.manual_floor(f["id"])
-        if not fl or f["id"] in s.in_aquarium or f["id"] in s.housed_flag:
+        fl = int(f.get("expeditionFloor") or 0) if f.get("type") == "expedition" else 0
+        if not (0 < fl < 1000) or f["id"] in s.in_aquarium or f["id"] in s.housed_flag:
             continue
         if s.inventory.get(f["id"], 0) > 0 or fm.reserved_count(s, f["id"]):
             continue        # a copy in the bag: the donate goal; held for a rod: the rod goal (it comes back after)
         by_floor.setdefault(fl, []).append(f)
     for fl, fish in sorted(by_floor.items()):
+        manual = fl not in fm.SEAGULL_FLOORS
         gate, rows = floor_gate(ctx, fl), []
         for f in fish:
             es = fm.expedition_setup_for(s, f["id"])
             if es:
-                b = es[0]
-                rows.append((fm.casts_for(1, b["p"]) / max(1e-9, b["per_hour"] / b["p"]), f, b))
+                ht = hm_time(ctx, f["id"], es[0])
+                if manual or (hm_owned and ht["worth"]):   # seagull floors: by hand only with Hook Memory
+                    rows.append((ht, f, es[0]))
         if not rows:
             continue
-        rows.sort(key=lambda r: r[0])
+        rows.sort(key=lambda r: r[0]["h1"] if r[0]["worth"] else r[0]["h0"])
         lbl = fm.floor_label(fl)
         names = ", ".join(r[1]["name"] for r in rows)
         bits = []
-        for hrs, f, b in rows:
+        for ht, f, b in rows:
             eff = f.get("effect") or {}
             et = re.sub(r"_mult$", "", eff.get("type", "")).replace("_", " ")
-            bits.append(f"{f['name']} ({f['rarity']}, {et} x{eff.get('value', 1):g}): {gear_txt(b)}, "
-                        f"~{hours_txt(hrs)} of your own fishing for 90% odds")
-        quick = [r for r in rows if r[0] <= 50]
-        detail = (f"Seagulls can't fish {lbl}, so these only come from your own casts there. " + "; ".join(bits) + "."
-                  + ("" if quick else " Mythics this rare are a long shot: worth it only while you're fishing there anyway."))
+            bits.append(f"{f['name']} ({f['rarity']}, {et} x{eff.get('value', 1):g}): {gear_txt(b)}, {hm_txt(ht)}")
+        need_hm = not hm_owned and all(r[0]["worth"] for r in rows)
+        best_h = min(r[0]["h"] for r in rows)
+        quick = best_h <= 100 and not need_hm
+        lead = (f"Seagulls can't fish {lbl}, so these only come from your own casts there. " if manual else
+                f"Seagulls fish {lbl} too, but rarely land these; by hand with Hook Memory it's much faster. ")
+        detail = (lead + "; ".join(bits) + "."
+                  + (" Hook Memory (Fish Market workshop) targets one fish at a time; set it before you go."
+                     if hm_owned and any(r[0]["worth"] for r in rows) else "")
+                  + (" Not worth farming before Hook Memory: unlock it first." if need_hm else
+                     "" if quick else " A long shot: worth it only while you're fishing there anyway."))
         if gate:
             detail = f"First: {gate}. " + detail
+        after = [x for x in (gate, "Hook Memory" if need_hm else None) if x]
         out.append(Goal(id=f"fish:manual-floor:{fl}", category="Aquarium",
                         title=f"{lbl}: catch {len(rows)} new species by hand for the Aquarium ({names})"
-                              + (f" (after {gate})" if gate else ""),
-                        detail=detail, eta_s=None if gate else rows[0][0] * 3600, action_now=False,
+                              + (f" (after {' and '.join(after)})" if after else ""),
+                        detail=detail, eta_s=None if after else best_h * 3600, action_now=False,
                         check={"kind": "have_or_housed", "ids": [r[1]["id"] for r in rows]},
-                        extra={"penalty": 10 if (gate or not quick) else 0, **({"held": "locked"} if not quick else {}),
+                        extra={"penalty": 10 if (after or not quick) else 0, **({"held": "locked"} if (need_hm or not quick) else {}),
                                "gear": [gear_item(r[1]["id"], r[2]) for r in rows]}))
     return out
 
@@ -2326,6 +2516,9 @@ def _mults_txt(m: dict) -> str:
     return ", ".join(f"x{v:.2f} {bm.EFFECT_NAME.get(e, e)}" for e, v in sorted(m.items(), key=lambda t: -t[1]) if v > 1.0001)
 
 
+LEGACY_TXT = "same-buff hybrids can't be bred anymore (Dec 25 update), so it's kept until a patch removes it"
+
+
 def _hybrid_slot_advice(ctx: dict, st: dict, act: dict | None, act_val) -> str:
     """When the incubating hybrid would overflow your hybrid slots, say which button to press (or to wait for the
     reserve slot). Only the active hybrid counts, so an old hybrid only matters if it buffs something different."""
@@ -2349,7 +2542,9 @@ def _hybrid_slot_advice(ctx: dict, st: dict, act: dict | None, act_val) -> str:
             power = _parrot_power(ctx)
             ne = bm.hybrid_effects(new, fm.FISH)
             if not same:
-                econ = [h for h in hybrids if h.get("id") != st.get("activeHybridId")] or hybrids
+                econ = [h for h in hybrids if h.get("id") != st.get("activeHybridId") and not bm.is_legacy(h, fm.FISH)]
+                if not econ:
+                    return (f"Press Discard: your slots hold your main hybrid and a legacy one ({LEGACY_TXT}).")
                 w = min(econ, key=lambda h: bm.hybrid_score(bm.hybrid_value(h, fm.FISH)))
                 return (f"Press Replace on your {name(bm.hybrid_value(w, fm.FISH))} hybrid (not the active one): the new "
                         f"Expedition hybrid ({_mults_txt(ne)}) fills your 2nd slot. Switch to it before a boss push.")
@@ -2358,10 +2553,17 @@ def _hybrid_slot_advice(ctx: dict, st: dict, act: dict | None, act_val) -> str:
             pn, po = power(ne), power(oe)
             if pn > po:
                 return (f"Press Replace on your old Expedition hybrid ({_mults_txt(oe)}): the new one ({_mults_txt(ne)}) "
-                        f"beats bosses {pn / po - 1:.0%} stronger.")
+                        f"beats bosses {pn / po - 1:.0%} stronger."
+                        + (" The old one is a same-buff hybrid that can't be bred anymore, so this is permanent."
+                           if bm.is_legacy(old_h, fm.FISH) else ""))
             return (f"Press Discard: your Expedition hybrid ({_mults_txt(oe)}) is stronger than the new one "
                     f"({_mults_txt(ne)}).")
         pool = same or hybrids
+    leg = [h for h in pool if bm.is_legacy(h, fm.FISH) and not bm.is_parrot_hybrid(h, fm.FISH)]
+    pool = [h for h in pool if h not in leg]
+    if not pool:
+        lv = bm.hybrid_value(leg[0], fm.FISH)
+        return (f"Press Discard: keep your legacy {name(lv) if lv else ''} hybrid ({_pair_names(leg[0])}): {LEGACY_TXT}.")
     vals = [(h, bm.hybrid_value(h, fm.FISH)) for h in pool]
     worst_h, worst_v = min(vals, key=lambda x: bm.hybrid_score(x[1]))
     gap = bm.RESERVE_SLOT_POINTS - aq
@@ -2447,6 +2649,10 @@ def _reserve_slot_goal(ctx: dict, st: dict) -> list[Goal]:
                  check={"kind": "aq_points", "value": bm.RESERVE_SLOT_POINTS}, extra={"bonus": 3})]
 
 
+def _pair_names(h: dict) -> str:
+    return " + ".join(fm.name(str(h.get(k)).removesuffix("__shiny")) for k in ("parentAId", "parentBId"))
+
+
 def _hybrid_weighted(h: dict) -> float:
     """Weighted worth of a hybrid over all its effects (same weights as pair ranking)."""
     return sum(bm.EFFECT_WEIGHT.get(e, .2) * (m - 1) for e, m in bm.hybrid_effects(h, fm.FISH).items())
@@ -2483,7 +2689,10 @@ def _expedition_hybrid_goal(ctx: dict, st: dict, reserved: dict, moneta: float, 
     likely = sorted((r for r, v in p["odds"].items() if v), key=lambda r: -p["odds"][r])[:2]
     hatch_txt = " / ".join(f"{r} {_h(bm.hatch_seconds(save, r))}" for r in likely)
     alts = "; ".join(f"{_pair_txt(q)} ~+{q['gain']:.0%}" for q in pairs[1:4])
+    old_leg = any(bm.is_legacy(h, fm.FISH) for h in have)
     slot_txt = (f"Replaces your Expedition hybrid (+{cur:.0%}); {beat:.0%} chance the roll beats it (if not, Discard)."
+                + (" That one is a same-buff hybrid, which can't be bred anymore, so replacing it is permanent."
+                   if old_leg else "")
                 if have else
                 "Fills your empty 2nd hybrid slot." if len(hybrids) < cap else
                 "Your slots are full: when it hatches the app says which one to replace (not your main hybrid).")
@@ -2610,6 +2819,8 @@ def gen_breeding(ctx: dict, rates: dict) -> list[Goal]:
                         check={"kind": "breeding_busy"}))
         return out
     p = pairs[0]
+    if act and bm.is_legacy(act, fm.FISH) and not bm.is_parrot_hybrid(act, fm.FISH):
+        return out + _expedition_hybrid_goal(ctx, st, reserved, moneta, rates)  # legacy main hybrid: keep it
     if act and act_val and _hybrid_weighted(act) >= p["score"] * 0.98:
         return out + _expedition_hybrid_goal(ctx, st, reserved, moneta, rates)  # main hybrid is as good as it gets
     if act_val:
@@ -4007,7 +4218,7 @@ def _join_and(xs: list[str]) -> str:
     return xs[0] if len(xs) == 1 else ", ".join(xs[:-1]) + " and " + xs[-1]
 
 
-def _echo_buy_plan(ctx: dict, path: list[str], owned: set, have: dict) -> list[dict]:
+def _echo_buy_plan(ctx: dict, path: list[str], owned: set, have: dict, rates: dict | None = None) -> list[dict]:
     """Spend the Echo Popcorn / Echo Seeds on hand, cheapest next purchase first, across the Echo shop levels, the
     next talent on the Persistent Echo road and the side speed-ups. Returns one row per upgrade with the level to
     buy up to (so 'Echo Value → lvl 6', not one level at a time). Golden Feather levels stay with the shared
@@ -4019,6 +4230,14 @@ def _echo_buy_plan(ctx: dict, path: list[str], owned: set, have: dict) -> list[d
     talents = [s for s in path + list(ECHO_SPEEDUPS) if s in UPG and s not in owned]
     got: list[str] = []
     rows: dict[str, dict] = {}
+    sfp = echo_sf_plan(ctx, rates or {}) if "echoSeeds" in budget else None
+    if sfp:                                  # Echo Sunflowers first (more Echo Seed income), then the rest
+        if sfp["k"]:
+            budget["echoSeeds"] -= sfp["spent"]
+            rows["s_echo_sunflower"] = {"cost": sfp["spent"], "cur": "echoSeeds", "n": sfp["k"], "order": 0,
+                                        "label": f"{_nm(LVL['s_echo_sunflower'])} → lvl {sfp['lv'] + sfp['k']}"}
+        elif sfp["wait_h"] <= ECHO_SF_WAIT_H:
+            budget.pop("echoSeeds")          # save up for the next level
     for _ in range(3000):
         cands = []
         for s, l in lv.items():
@@ -4082,7 +4301,8 @@ def _echo_manual_goal(ctx: dict, rates: dict) -> list[Goal]:
         if lv < (u.get("maxLevel") or 1):
             shop.append(item(f"{_nm(u)} → lvl {lv + 1}", level_cost(u, lv), u.get("costCurrency"))
                         + ((u.get("description") or "").rstrip("."),))
-    buy_now = _echo_buy_plan(ctx, path, owned, have)
+    buy_now = _echo_buy_plan(ctx, path, owned, have, rates)
+    sfp = echo_sf_plan(ctx, rates)
     nxt = chain[0] if chain else None
     r = rate_of(ctx, "echoPopcorn", rates)
     need_pop = sum(c for _, _, c, cur in chain if cur == "echoPopcorn")
@@ -4110,6 +4330,9 @@ def _echo_manual_goal(ctx: dict, rates: dict) -> list[Goal]:
                  + " → ".join(x[0] for x in chain) + ". " if chain else "")
               + ("Speed-ups beside the road: " + "; ".join(f"{x[0]} — {x[4]}" for x in side) + ". " if side else "")
               + ("Echo shop: " + "; ".join(f"{x[0]} — {x[4]}" for x in shop) + ". " if shop else "")
+              + (f"Echo Seeds go to Echo Sunflowers first (up to lvl {sfp['tgt']}): they raise Echo Seed income"
+                 + (f"; saving {fmt(sfp['c0'] - sfp['have'])} more for lvl {sfp['lv'] + 1}" if not sfp["k"] else "")
+                 + ". " if sfp else "")
               + ("" if gardener else "Echo Seeds also need you standing in the flowerbed above the tree (Echo "
                  "Flowerbed) until Echo Gardener automates it. ")
               + ("Step 2 is feeding 100B Echo Popcorn to the Passage Refuge monster to open the Portal." if main else ""))
@@ -4394,6 +4617,93 @@ def apply_seed_order(goals: list[Goal]) -> list[Goal]:
         g.title += " (after the Echo Seeds plan)"
         g.detail = ("Wait: the Echo Seeds main goal spends Echo Seeds in a set order (Echo Sunflowers, Fertile Flowerbed, "
                     "then Echo Gardener), because every flowerbed tick costs 1T Sunflower Seeds. " + g.detail)
+    return goals
+
+
+ECHO_SF_WAIT_H = 2.0        # other Echo Seed buys wait for a worthwhile Echo Sunflower level this close
+
+
+def echo_sf_plan(ctx: dict, rates: dict) -> dict | None:
+    """After Echo Gardener (the Echo Seeds plan is gone), Echo Sunflower levels are still the only buy that raises
+    Echo Seed income directly: each adds 1 Echo Seed per 5 s (x1.25 with Bee Visit) on any map. A level of cost C
+    adding r/h is bought first when it finishes the rest of your Echo Seed spending S sooner:
+    C/R + S/(R+r) < S/R  <=>  C < S*r/(R+r)  (R = today's Echo Seeds/h). None = no level is worth it first.
+    k = levels affordable now (toward tgt); wait_h = time to the next level when none is."""
+    if sun_level(ctx, ECHO_GARDENER) < 1 or "s_echo_sunflower" not in LVL or not lvl_available(ctx, "s_echo_sunflower"):
+        return None
+    u = LVL["s_echo_sunflower"]
+    lv, mx = int(ctx["lvl"].get("s_echo_sunflower") or 0), int(u.get("maxLevel") or 20)
+    if lv >= mx:
+        return None
+    bee = 1.25 if sun_level(ctx, "d_archivist_echo_bee_visit") >= 1 else 1.0
+    r = 3600 / 5 * bee                                       # Echo Seeds/h per level
+    R = max(rate_of(ctx, "echoSeeds", rates), lv * r, 1.0)
+    S = 0.0                                                  # everything else still to buy with Echo Seeds
+    for x in UPG.values():
+        if x.get("costCurrency") == "echoSeeds" and sun_level(ctx, x["id"]) < (x.get("maxLevel") or 1):
+            S += sum(_sun_cost(x, k) or 0 for k in range(sun_level(ctx, x["id"]), x.get("maxLevel") or 1))
+    for x in LVL.values():
+        if x.get("costCurrency") == "echoSeeds" and x["id"] != "s_echo_sunflower":
+            S += sum(level_cost(x, k) for k in range(int(ctx["lvl"].get(x["id"]) or 0), int(x.get("maxLevel") or 1)))
+    tgt, Rp = lv, R
+    while tgt < mx and level_cost(u, tgt) < S * r / (Rp + r):
+        tgt, Rp = tgt + 1, Rp + r
+    if tgt <= lv:
+        return None
+    have = have_amount(ctx, "echoSeeds")
+    k, spent = 0, 0.0
+    while lv + k < tgt and spent + level_cost(u, lv + k) <= have:
+        spent += level_cost(u, lv + k)
+        k += 1
+    c0 = level_cost(u, lv)
+    return {"lv": lv, "tgt": tgt, "k": k, "spent": spent, "r": r, "R": R, "S": S, "c0": c0, "have": have,
+            "wait_h": 0.0 if k else (c0 - have) / R}
+
+
+def apply_echo_sf_first(ctx: dict, rates: dict, goals: list[Goal]) -> list[Goal]:
+    """Rank the Echo Sunflowers levels from echo_sf_plan first; other Echo Seed buys go after (or wait for it)."""
+    pl = echo_sf_plan(ctx, rates)
+    sfg = next((g for g in goals if (g.check or {}).get("id") == "s_echo_sunflower"), None)
+    if not pl or not sfg:
+        return goals
+    lv, tgt, k, r, R, S, c0, have, wait_h = (pl[x] for x in ("lv", "tgt", "k", "r", "R", "S", "c0", "have", "wait_h"))
+    why = (f"Each level adds ~{fmt(r)} Echo Seeds/h on any map (you make ~{fmt(R)}/h), so lvl {lv + 1} ({fmt(c0)}) pays "
+           f"back in ~{_h(c0 / r * 3600)}. Up to lvl {tgt}, each level makes the rest of your Echo Seed buys "
+           f"({fmt(S)} Echo Seeds) arrive sooner than buying them first; past that, costs (x2.5 per level) outrun the gain.")
+    to = lv + k if k else lv + 1
+    sfg.title = (f"Echo Sunflowers → lvl {to}" + (buy_n(k) if k > 1 else "")
+                 + f" (more Echo Seeds first{f'; worth it up to lvl {tgt}' if tgt > to else ''})")
+    sfg.check = {**sfg.check, "level": to}
+    sfg.detail = why + " " + sfg.detail
+    sfg.extra = {**(sfg.extra or {}), "seed_planned": True, "levels_affordable": k, "bonus": max((sfg.extra or {}).get("bonus", 0), 30)}
+    sfg.extra.pop("penalty", None)
+    sfg.action_now = k > 0
+    if not k:
+        sfg.eta_s = wait_h * 3600
+    for g in goals:
+        if g is sfg or goal_currency(g) != "echoSeeds" or not g.action_now or (g.extra or {}).get("free"):
+            continue
+        g.extra = {**(g.extra or {}), "seed_planned": True}
+        left = have - pl["spent"]
+        cid = (g.check or {}).get("id")
+        cost = (level_cost(LVL[cid], int(ctx["lvl"].get(cid) or 0)) if cid in LVL else
+                (_sun_cost(UPG[cid], sun_level(ctx, cid)) or 0) if cid in UPG else float(g.extra.get("cost") or 0))
+        if k and cost > left:
+            g.action_now = False
+            g.extra.update({"held": "Echo Sunflowers first", "penalty": max(g.extra.get("penalty", 0), 15)})
+            g.title = BUY_N_RE.sub("", g.title) + " (after Echo Sunflowers)"
+            g.detail = (f"Wait: Echo Sunflowers → lvl {lv + k} comes first (it raises Echo Seed income) and leaves "
+                        f"{fmt(left)} Echo Seeds. " + g.detail)
+        elif k:
+            g.extra["after_ids"] = [sfg.id]
+            g.title += " (after Echo Sunflowers)"
+            g.detail = f"Buy Echo Sunflowers → lvl {lv + k} first: it raises Echo Seed income. " + g.detail
+        elif wait_h <= ECHO_SF_WAIT_H:
+            g.action_now = False
+            g.extra.update({"held": "Echo Sunflowers first", "penalty": max(g.extra.get("penalty", 0), 15)})
+            g.title = BUY_N_RE.sub("", g.title) + " (after Echo Sunflowers)"
+            g.detail = (f"Wait: save for Echo Sunflowers lvl {lv + 1} first ({fmt(c0 - have)} more, ~{_h(wait_h * 3600)}); "
+                        f"spending now would push back the income boost. " + g.detail)
     return goals
 
 
@@ -4819,7 +5129,15 @@ def gen_desert(ctx: dict, rates: dict) -> list[Goal]:
                 later.append(f"{UPG[q['target']]['name'].title()} ({dm.effect_txt(e, n)})")
         if later:
             detail += " Also opens: " + "; ".join(later) + "."
-        if rank == 0:
+        long_shot = need_hm = False
+        if cur in fm.FISH and have < cost:
+            src, fh = fish_source(ctx, cur, int(cost - have))
+            long_shot = fh is None or fh > 100
+            b_, _ = _fish_setup(ctx, cur)
+            need_hm = bool(b_) and hm_time(ctx, cur, b_, int(cost - have))["worth"] and not fm.hm_state(ctx["save"])["owned"]
+            detail += " Get it: " + src + "." + (" Not worth farming before Hook Memory: unlock it first." if need_hm else
+                                                 " A long shot: buy it if one turns up." if long_shot else "")
+        if rank == 0 and not long_shot:
             detail += " Best Desert buy for the time it takes to afford."
         eta = eta_for(ctx, cur, cost, rates)
         if cur in fm.FISH and have < cost:
@@ -4831,11 +5149,12 @@ def gen_desert(ctx: dict, rates: dict) -> list[Goal]:
                 detail += gp_time_note(ctx, rates)
             if uid == "d_desert_collared_dove" or p["target"] == "d_desert_collared_dove":
                 detail += " Dave collects Desert popcorn for you, so Golden Popcorn keeps coming in while you fish or fight."
-        out.append(Goal(id=f"desert:{uid}:{lv + 1}", category="Desert", title=f"Desert: buy {u['name'].title()}{lvl_txt}",
+        out.append(Goal(id=f"desert:{uid}:{lv + 1}", category="Desert", title=f"Desert: buy {u['name'].title()}{lvl_txt}" + (" (after Hook Memory)" if need_hm else ""),
                         detail=detail, progress=min(1, have / cost) if cost else 1, eta_s=eta, action_now=have >= cost,
                         check={"kind": "sun_level", "id": uid, "level": lv + max(1, nd)},
                         extra={"cost": totd if nd > 1 else cost, "currency": cur, "bonus": max(0, 10 - 3 * rank),
-                               "eta_bonus": max(0, 20 - 6 * rank), **({"level": lv, "levels_affordable": nd} if mxd > 1 else {})}))
+                               "eta_bonus": max(0, 20 - 6 * rank), **({"penalty": 10} if long_shot else {}),
+                               **({"level": lv, "levels_affordable": nd} if mxd > 1 else {})}))
     # golden popcorn: where to spend
     sinks = gp_sinks(ctx, rates, plan)
     gp = have_amount(ctx, "goldenPopcorn")
@@ -5495,6 +5814,11 @@ def is_done(check: dict, ctx: dict) -> bool:
     if k == "breeding_claimed":
         inc = bm.state(save).get("incubation")
         return not inc or inc.get("startedAt") != check["startedAt"]
+    if k == "path_eq":
+        v = save
+        for p in check["path"]:
+            v = (v or {}).get(p) if isinstance(v, dict) else None
+        return v == check["value"]
     if k == "flag_is":
         v = save
         for p in check["path"]:
@@ -5977,6 +6301,7 @@ def generate(save: dict, rates: dict, afk_hours: float | None = None) -> list[Go
     goals = apply_held_budget(ctx, rates, goals)
     goals = apply_mine_value(ctx, rates, goals)
     goals = apply_seed_order(goals)
+    goals = apply_echo_sf_first(ctx, rates, goals)
     goals = apply_shared_budget(ctx, rates, goals)
     goals = group_abyssal(goals)
     goals = apply_value(ctx, goals)
@@ -5985,6 +6310,7 @@ def generate(save: dict, rates: dict, afk_hours: float | None = None) -> list[Go
     goals = group_sawmill(goals)
     goals = apply_gardener_toggle(ctx, rates, goals)
     goals = apply_seed_spend_order(ctx, rates, goals)
+    goals = apply_hook_memory(ctx, rates, goals)
     if free_seeds(ctx):
         for g in goals:
             ex = g.extra or {}

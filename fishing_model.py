@@ -343,6 +343,97 @@ FLOOR_TITLE = {10: "Vigil Woods"}   # game aQ: floor 10 = Night mode, needs Parr
 VIGIL_FLOOR, VIGIL_REBIRBS = 10, 3
 
 
+HM_ID = "d_archivist_hook_memory"   # Archivist tree W2, after Abyssal Workshop (W1); 2M Moneta
+HM_MIN_SPEEDUP = 2.0                # a fish is a Hook Memory target when the bonus at least halves its time
+
+
+def hm_state(save: dict) -> dict:
+    """Game qN/QN/GN: Hook Memory's target, misses since it was last caught, and gain per miss
+    (+0.01%; Prismatic Lens +0.02% plus +0.002% per Lens Polish)."""
+    ws = ((save.get("fishing") or {}).get("abyssalWorkshop")) or {}
+    owned = ((save.get("sunflowerUpgrades") or {}).get(HM_ID) or 0) >= 1
+    lens = ws.get("lensCrafted") is True
+    gain = 2e-4 + 2e-5 * int(ws.get("lensPolish") or 0) if lens else 1e-4
+    tgt = ws.get("memoryTargetId") if isinstance(ws.get("memoryTargetId"), str) else None
+    return {"owned": owned, "target": tgt if owned else None, "misses": int(ws.get("memoryMisses") or 0) if tgt else 0,
+            "gain": gain}
+
+
+def hm_casts(p0: float, gain: float, misses: int = 0, n: int = 1, q: float = 0.9) -> float:
+    """Casts (in the target's pool) to catch n with ~q odds while Hook Memory targets it: the weight grows by
+    `gain` per other catch, w = 1 + gain*misses, and resets on each catch. For rare fish the hazard is ~p0*w, so the
+    cumulative hazard after N casts is p0*(N*(1 + gain*m) + gain*N^2/2); solved for -ln(1-q) (one catch) or for 1 per
+    catch (several, scaled by casts_for's spread)."""
+    if p0 <= 0:
+        return math.inf
+    if gain <= 0:
+        return casts_for(n, p0, q)
+
+    def solve(H, m):
+        a, b = p0 * gain / 2, p0 * (1 + gain * m)
+        return (-b + math.sqrt(b * b + 4 * a * H)) / (2 * a)
+    if n <= 1:
+        return solve(-math.log(1 - q), misses)
+    each = solve(1.0, 0)
+    return (solve(1.0, misses) + each * (n - 1)) * casts_for(n, p0, q) * p0 / n
+
+
+def luck_buffs(save: dict, now_ms: float | None = None) -> list[tuple[float, float]]:
+    """Active Fish Market Fishing Luck contract buffs as [(hours left, luck bonus while at least that long)], longest
+    last: bonuses add across contracts (game getUncommonPlusWeightMultiplier: uncommon+ weight x(1 + sum))."""
+    now = time.time() * 1000 if now_ms is None else now_ms
+    mk = (save.get("aquarium") or {}).get("market") or {}
+    lst = (mk.get("activeContractBuffs") or {}).get("fishing_luck_mult") or []
+    bufs = sorted(((float(b["expiresAt"]) - now) / 3.6e6, float(b.get("value") or 0))
+                  for b in (lst if isinstance(lst, list) else [lst])
+                  if b and float(b.get("expiresAt") or 0) > now and float(b.get("value") or 0) > 0)
+    out = []
+    for i, (h, _) in enumerate(bufs):
+        out.append((h, sum(v for _, v in bufs[i:])))
+    return out
+
+
+def setup_p(s: "Setup", b: dict, fish_id: str, luck: float) -> float:
+    """Per-cast chance of fish_id with setup row b (from best_setup_for / expedition_setup_for) at a given luck bonus."""
+    if abs(luck - s.contract_luck_bonus) < 1e-12:
+        return b["p"]
+    s2 = Setup(**{k: v for k, v in s.__dict__.items() if not k.startswith("_")})
+    s2.contract_luck_bonus = luck
+    rows = (expedition_catch_table(s2, b["floor"], b["rod"], b["hook"], b["lure"]) if b.get("floor") else
+            catch_table(s2, b["rod"], b.get("bait"), b["hook"], b["lure"], None, b.get("loc") or BRIDGE))
+    return next((x["p"] for x in rows if x["fish"]["id"] == fish_id), b["p"])
+
+
+def casts_segments(segs: list[tuple[float, float]], gain: float, misses: int = 0, q: float = 0.9) -> float:
+    """Casts for ~q odds of one catch when the per-cast chance changes over time: segs = [(chance, casts it lasts)],
+    the last one open-ended. With Hook Memory (gain > 0) the weight grows by gain per cast across segments, so the
+    hazard is p_i*(1 + gain*(misses + N)); without it, p_i."""
+    H, done = -math.log(1 - q), 0.0
+    for i, (p, n) in enumerate(segs):
+        last = i == len(segs) - 1
+        if p <= 0:
+            if last:
+                return math.inf
+            done += n
+            continue
+        w0 = 1 + gain * (misses + done)                      # hazard over x more casts: p*(w0*x + gain*x^2/2)
+        need = H
+        if gain > 0:
+            a, bq = p * gain / 2, p * w0
+            x = (-bq + math.sqrt(bq * bq + 4 * a * need)) / (2 * a)
+        else:
+            x = need / p
+        if last or x <= n:
+            return done + x
+        H -= p * (w0 * n + gain * n * n / 2)
+        done += n
+    return math.inf
+
+
+def hm_speedup(p0: float, gain: float, n: int = 1) -> float:
+    return casts_for(n, p0) / max(1e-9, hm_casts(p0, gain, 0, n))
+
+
 def floor_label(fl: int) -> str:
     return f"{FLOOR_TITLE[fl]} (Expedition floor {fl})" if fl in FLOOR_TITLE else f"Expedition Floor {fl}"
 
@@ -689,6 +780,8 @@ def casts_for(n: int, p: float, q: float = 0.9) -> float:
         return 0.0
     if p <= 0:
         return math.inf
+    if n == 1:                      # exact for one catch: 1 - (1-p)^N >= q
+        return -math.log(1 - q) / p
     z = 1.2816 if q == 0.9 else 1.645
     return (n + z * math.sqrt(n) + 0.5 * z * z) / p
 
