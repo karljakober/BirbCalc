@@ -682,14 +682,16 @@ def gear_txt(b: dict) -> str:
     parts += [fm._iname(b["bait"]) if b.get("bait") else "no bait",
               fm._iname(b["hook"]) if b.get("hook") else "no hook",
               fm._iname(b["lure"]) if b.get("lure") else "no lure"]
-    at = f" at {fm.LOC_NAME[b['loc']]}" if b.get("loc") and b["loc"] != fm.BRIDGE else ""
-    return " + ".join(parts) + f"{at} ({b['p'] * 100:.2f}%/cast)"
+    at = (f" in {fm.floor_label(b['floor'])}" if b.get("floor") else
+          f" at {fm.LOC_NAME[b['loc']]}" if b.get("loc") and b["loc"] != fm.BRIDGE else "")
+    odds = f"{b['p'] * 100:.2f}%/cast" if b["p"] >= 1e-4 else f"1 in {fmt(1 / b['p'])} casts"
+    return " + ".join(parts) + f"{at} ({odds})"
 
 
 def gear_item(fid: str | None, b: dict, label: str | None = None) -> dict:
     """Structured gear for a fishing goal (extra["gear"]): what to fish, with which setup, where."""
     return {"fish": label or (fm.name(fid) if fid else ""), "gear": gear_txt(b),
-            "where": fm.LOC_NAME.get(b.get("loc") or fm.BRIDGE, "the Bridge")}
+            "where": fm.floor_label(b["floor"]) if b.get("floor") else fm.LOC_NAME.get(b.get("loc") or fm.BRIDGE, "the Bridge")}
 
 
 def gear_line(gear: list[dict]) -> str:
@@ -698,7 +700,7 @@ def gear_line(gear: list[dict]) -> str:
     for g in gear:
         by.setdefault((g["gear"], g["where"]), []).append(g["fish"])
     return "Gear: " + "; ".join(f"{gr}" + (f" for {', '.join(x for x in fs if x)}" if any(fs) else "")
-                                + (f" at {w}" if w and w != fm.LOC_NAME.get(fm.BRIDGE) and " at " not in gr else "")
+                                + (f" at {w}" if w and w != fm.LOC_NAME.get(fm.BRIDGE) and " at " not in gr and w not in gr else "")
                                 for (gr, w), fs in by.items()) + "."
 
 
@@ -725,12 +727,23 @@ def gen_fishing(ctx: dict, rates: dict) -> list[Goal]:
             if h >= n:
                 continue
             bs = fm.best_setup_for(s, fid)
+            mfl = fm.manual_floor(fid)
             if bs:
                 b = bs[0]
                 rate = b["per_hour"]
                 eta = max(eta, (n - h) / rate * 3600 if rate else math.inf)
                 parts.append(f"{fm.name(fid)} {h}/{n} — use {gear_txt(b)}")
                 rod_gear.append(gear_item(fid, b))
+            elif mfl:
+                es, gate = fm.expedition_setup_for(s, fid), floor_gate(ctx, mfl)
+                if es and not gate:
+                    b = es[0]
+                    eta = max(eta, fm.casts_for(n - h, b["p"]) * b["p"] / b["per_hour"] * 3600 if b["per_hour"] else math.inf)
+                    parts.append(f"{fm.name(fid)} {h}/{n} — fish it yourself (seagulls can't go there): {gear_txt(b)}")
+                    rod_gear.append(gear_item(fid, b))
+                else:
+                    eta = math.inf
+                    parts.append(f"{fm.name(fid)} {h}/{n} (only in {fm.floor_label(mfl)}, fished by hand; first: {gate})")
             else:
                 eta = math.inf
                 blk = fm.catch_block(s, fid)
@@ -744,7 +757,9 @@ def gen_fishing(ctx: dict, rates: dict) -> list[Goal]:
         prog, parts, eta = rod_fish(nr)
         out.append(Goal(id=f"fish:rod:{nr['id']}", category="Fishing", title=f"Craft the {nr['name']} rod (tier {nr['tier']})",
                         detail=("; ".join(parts) + (". Older rods have fewer fish in the pool, so the target is likelier; "
-                                                    "reel speed always comes from your fastest owned rod." if parts else ""))
+                                                    "reel speed always comes from your fastest owned rod."
+                                                    if any("Expedition" not in x["where"] for x in rod_gear) else
+                                                    "." if parts else ""))
                                or "All fish collected — craft it!", progress=prog,
                         eta_s=None if eta == math.inf else eta, action_now=not parts,
                         check={"kind": "rod_owned", "id": nr["id"]}, extra={"gear": list(rod_gear)} if rod_gear else {}))
@@ -853,6 +868,68 @@ def gen_fishing(ctx: dict, rates: dict) -> list[Goal]:
                         check={"kind": "item_unlocked", "id": it["id"]},
                         extra={"penalty": 10 if blocked else 0, "bonus": 5 if lead else 0, "requires": pre["ids"],
                                **({"gear": [gear_item(c["id"], bs[0])]} if bs and h < c["count"] else {})}))
+    return out
+
+
+def hours_txt(h: float) -> str:
+    """0.4 -> '24 min', 3.2 -> '3.2 h', 900 -> '38 days'."""
+    if h < 1:
+        return f"{max(1, round(h * 60))} min"
+    return f"{h:.1f} h" if h < 10 else f"{h:.0f} h" if h < 72 else f"{fmt(h / 24)} days"
+
+
+def floor_gate(ctx: dict, fl: int) -> str | None:
+    """What stops you fishing on Expedition floor fl yourself (None = you can go there)."""
+    sv, steps = ctx["save"], []
+    if fl == fm.VIGIL_FLOOR and em.parrot_rebirbs(sv) < fm.VIGIL_REBIRBS:
+        steps.append(f"Parrot Rebirb III (you've done {em.parrot_rebirbs(sv)})")
+    if em.highest_floor(sv) < fl:
+        steps.append(f"reach Expedition floor {fl} (best: {em.highest_floor(sv)})")
+    return " and ".join(steps) or None
+
+
+def gen_manual_floor_fish(ctx: dict) -> list[Goal]:
+    """Species that only bite on a floor seagulls can't visit (Vigil Woods): catch one by hand for the Aquarium.
+    Rod-cost fish there are handled by the rod goal; a copy already in your bag is handled by the donate goal."""
+    s: fm.Setup = ctx["setup"]
+    out, by_floor = [], {}
+    for f in fm.GD["fish"]:
+        fl = fm.manual_floor(f["id"])
+        if not fl or f["id"] in s.in_aquarium or f["id"] in s.housed_flag:
+            continue
+        if s.inventory.get(f["id"], 0) > 0 or fm.reserved_count(s, f["id"]):
+            continue        # a copy in the bag: the donate goal; held for a rod: the rod goal (it comes back after)
+        by_floor.setdefault(fl, []).append(f)
+    for fl, fish in sorted(by_floor.items()):
+        gate, rows = floor_gate(ctx, fl), []
+        for f in fish:
+            es = fm.expedition_setup_for(s, f["id"])
+            if es:
+                b = es[0]
+                rows.append((fm.casts_for(1, b["p"]) / max(1e-9, b["per_hour"] / b["p"]), f, b))
+        if not rows:
+            continue
+        rows.sort(key=lambda r: r[0])
+        lbl = fm.floor_label(fl)
+        names = ", ".join(r[1]["name"] for r in rows)
+        bits = []
+        for hrs, f, b in rows:
+            eff = f.get("effect") or {}
+            et = re.sub(r"_mult$", "", eff.get("type", "")).replace("_", " ")
+            bits.append(f"{f['name']} ({f['rarity']}, {et} x{eff.get('value', 1):g}): {gear_txt(b)}, "
+                        f"~{hours_txt(hrs)} of your own fishing for 90% odds")
+        quick = [r for r in rows if r[0] <= 50]
+        detail = (f"Seagulls can't fish {lbl}, so these only come from your own casts there. " + "; ".join(bits) + "."
+                  + ("" if quick else " Mythics this rare are a long shot: worth it only while you're fishing there anyway."))
+        if gate:
+            detail = f"First: {gate}. " + detail
+        out.append(Goal(id=f"fish:manual-floor:{fl}", category="Aquarium",
+                        title=f"{lbl}: catch {len(rows)} new species by hand for the Aquarium ({names})"
+                              + (f" (after {gate})" if gate else ""),
+                        detail=detail, eta_s=None if gate else rows[0][0] * 3600, action_now=False,
+                        check={"kind": "have_or_housed", "ids": [r[1]["id"] for r in rows]},
+                        extra={"penalty": 10 if (gate or not quick) else 0, **({"held": "locked"} if not quick else {}),
+                               "gear": [gear_item(r[1]["id"], r[2]) for r in rows]}))
     return out
 
 
@@ -1642,14 +1719,14 @@ def gen_carpentry(ctx: dict, rates: dict) -> list[Goal]:
 
 
 def _woodpecker_road_goal(c: "cpm.Carpentry", ctx: dict, rates: dict) -> list[Goal]:
-    """The Sawmill only saws while you're in the workshop room; the Woodpecker (Carpenter's House I) saws or chops
-    while you're away. One roadmap goal with the whole road and what it costs."""
+    """The Sawmill only saws while you're in the workshop room; the Woodpecker saws or chops while you're away and
+    starts working at Workbench II + Sawmill skill 20 (game QL). One roadmap goal with the road and what it costs."""
     if not c.workshop:
         return []
     r = cpm.woodpecker_road(c)
     if not r:
         return []
-    boards = r["boards"] + r["house_boards"]
+    boards = r["boards"]
     wood = boards + r["wood_items"]
     wr, tr = rates.get("wood") or 0, rates.get("twigs") or 0
     tr_est = not tr
@@ -1666,8 +1743,8 @@ def _woodpecker_road_goal(c: "cpm.Carpentry", ctx: dict, rates: dict) -> list[Go
                 if r["twigs"] > have_t else "")
     # the next concrete step on the road: buy the next road item, or saw the planks it needs
     items = {i["key"]: i for i in c.sawmill() + c.colony_items()}
-    nxt = next((items[k] for k in ("bench", "tools", "mastery", "house") if k in items and not items[k]["lock"]
-                and not (k == "bench" and c.workbench >= 3)), None)
+    nxt = next((items[k] for k in ("bench", "tools") if k in items and not items[k]["lock"]
+                and not (k == "bench" and c.workbench >= cpm.WOODPECKER_BENCH)), None)
     ppw = cpm.planks_per_wood(c)
     if nxt:
         cost = nxt["cost"]
@@ -1688,25 +1765,26 @@ def _woodpecker_road_goal(c: "cpm.Carpentry", ctx: dict, rates: dict) -> list[Go
             step = f"{nm_}: get " + ", ".join(f"{fmt(v)} more {k}" for k, v in miss.items())
             ready = False
     else:
-        gate = next((i["lock"] for i in (items.get("tools"), items.get("mastery")) if i and i["lock"]), None)
-        step = "saw boards in the workshop with AUTO on" + (f" (next: {gate})" if gate else "")
+        gate = next((i["lock"] for i in (items.get("bench"), items.get("tools")) if i and i["lock"]), None)
+        step = (f"saw boards in the workshop with AUTO on to Sawmill skill {cpm.WOODPECKER_SKILL} (now {c.skill})"
+                + (f" (next: {gate})" if gate and f"skill {cpm.WOODPECKER_SKILL} " not in gate + " " else ""))
         ready = have_w >= 1
     return [Goal(id=f"carp:woodpecker-road:{c.skill}:{c.tools}:{c.workbench}", category="Main",
                  title=f"Main goal: the Woodpecker (saws and chops while you're away) — {step}",
                  detail=(f"Whole road: ~{fmt(wood)} wood (have {fmt(have_w)}), ~{_h(boards * cpm.AUTO_SAW_S)} of AUTO in the "
-                         f"workshop" + (f", ~{_h(eta)} at your wood and twig income" if eta else "") + ". The Sawmill (AUTO included) only saws while you stand in the Carpentry workshop room; nothing "
-                         f"saws while you're elsewhere or offline until the Woodpecker (Carpenter's House I in the "
-                         f"Carpenter's Clearing) can saw planks or chop wood for you. Road from skill {c.skill}: "
-                         f"{'; '.join(r['steps'])}; {r['tools_left']} more tool tiers on the way (each as soon as its skill "
-                         f"allows); then Carpenter's House I ({fmt(r['house_planks'])} planks). "
-                         f"Planks per board go from {r['planks_now_ppw']:.2f} to {r['final_ppw']:.0f}, so buy Workbench and "
-                         f"tool tiers as soon as they open: they cut the boards needed. Totals: ~{fmt(boards)} boards "
-                         f"(1 wood each, 1 per second of AUTO), {fmt(r['wood_items'])} wood and {fmt(r['twigs'])} twigs "
-                         f"for the items. Wood comes from the Riverside forest"
+                         f"workshop" + (f", ~{_h(eta)} at your wood and twig income" if eta else "") + ". The Sawmill (AUTO "
+                         f"included) only saws while you stand in the Carpentry workshop room; the Woodpecker saws planks or "
+                         f"chops wood while you're elsewhere or offline. It starts working once you have Workbench II and "
+                         f"Sawmill skill {cpm.WOODPECKER_SKILL} (Workbench II itself needs skill {cpm.BENCH[0][0]}). Road from skill "
+                         f"{c.skill}: " + ("; ".join(r["steps"]) or "saw to skill " + str(cpm.WOODPECKER_SKILL)) + ". "
+                         f"Totals: ~{fmt(boards)} boards (1 wood each, 1 per second of AUTO), {fmt(r['wood_items'])} wood and "
+                         f"{fmt(r['twigs'])} twigs for the items. Wood comes from the Riverside forest"
                          + (f" (~{_h(eta_w)} at {fmt(wr)}/h)" if eta_w else "") + "; Forest Management and Timber Recovery levels raise it."
                          + twig_txt),
                  progress=0, eta_s=eta, action_now=ready,
-                 check={"kind": "nest_at_least", "path": ["carpentry", "colony", "house"], "value": r["house_planks"]},
+                 check={"kind": "all", "checks": [
+                     {"kind": "nest_at_least", "path": ["carpentry", "workbenchLevel"], "value": cpm.WOODPECKER_BENCH},
+                     {"kind": "nest_at_least", "path": ["carpentry", "production", "xp"], "value": cpm.woodpecker_xp()}]},
                  extra={"main": True, "bonus": 25, "eta_bonus": 20})]
 
 
@@ -1753,10 +1831,11 @@ def _workshop_unlocks_txt(c: "cpm.Carpentry", ppw: float) -> str:
     sk, wb, tw, wd, pl = cpm.TOOLS[min(c.tools, len(cpm.TOOLS) - 1)]
     parts += [f"Forest Carpentry tools ({cpm.SAW_DESC['tools']}; first tier {_carp_cost_txt({'twigs': tw, 'wood': wd, 'plank': pl})} "
               f"at Sawmill skill {sk})",
-              f"Sawmill Workbench II at skill {cpm.BENCH[0][0]} ({cpm.SAW_DESC['bench']}), then Precision Cutting",
+              f"Sawmill Workbench II at skill {cpm.BENCH[0][0]} ({cpm.SAW_DESC['bench']}; the Woodpecker starts "
+              f"sawing or chopping for you while you're away), then Precision Cutting",
               "the Nest Interior Project Bookcase (+25% Carpentry XP)",
               "and, with all 15 tools, Workbench III and skill 50, the Advanced Sawmill → Carpenter's Clearing "
-              "(Woodpecker, buildings, companion homes)"]
+              "(buildings, companion homes, Woodpecker Rebirbs)"]
     return (f"It opens plank sawing (1 wood → {ppw:.2f} planks now; manual until Sawmill skill 5, then AUTO) and: "
             + "; ".join(parts) + ".")
 
@@ -5888,7 +5967,7 @@ def generate(save: dict, rates: dict, afk_hours: float | None = None) -> list[Go
         ctx["_calib"] = _boss_calib(save, p)
     except Exception:
         ctx.pop("_parrot", None)
-    goals = gen_fishing(ctx, rates) + gen_expedition(ctx, rates) + gen_sunflower(ctx, rates) + gen_levelled(ctx, rates) \
+    goals = gen_fishing(ctx, rates) + gen_manual_floor_fish(ctx) + gen_expedition(ctx, rates) + gen_sunflower(ctx, rates) + gen_levelled(ctx, rates) \
         + gen_nest(ctx, rates) + gen_carpentry(ctx, rates) + gen_mine(ctx, rates) + gen_breeding(ctx, rates) + gen_dave(ctx, rates) + gen_cascade(ctx, rates) + gen_silo(ctx, rates) + gen_gp_mult(ctx, rates) + gen_desert(ctx, rates) + gen_forge(ctx, rates) + gen_quests(ctx, rates) + gen_sparrow(ctx, rates) + gen_seagull(ctx, rates) + gen_trophy(ctx, rates) + gen_dave_care(ctx, rates) + gen_market(ctx, rates) + gen_evolution(ctx, rates) + gen_echo(ctx, rates) + gen_portal(ctx, rates) + gen_shiny_hooks(ctx, rates) + gen_totem(ctx, rates) + gen_echo_seeds(ctx, rates)
     goals += gen_coverage(ctx, rates, goals)
     goals = apply_gp_budget(ctx, goals)

@@ -63,7 +63,7 @@ SAW_DESC = {"forestry": "twig gains ×1.08 per level (×1.08^40, then +8%/level)
             "workshop": "unlocks plank production (manual first, AUTO at skill 5)",
             "bench": "larger plank batches from the same wood and +25% base XP per stage",
             "tools": "more planks and +5% base XP per level",
-            "mastery": "opens the Carpenter's Clearing (Woodpecker, buildings, companion homes)"}
+            "mastery": "opens the Carpenter's Clearing (buildings, companion homes, Woodpecker Rebirbs)"}
 
 
 XP = [0.0]   # game Tb/Fb: XP to reach level j+1; no level cap since the Dec 25 patch
@@ -114,7 +114,7 @@ MASTERY_COST = {"twigs": 1e9, "wood": 5e3, "plank": 24e3}   # game ob
 
 # ------------------------------------------------------------------ Colony
 BUILDINGS = [  # id, name, planks (maps Fh), build-time factor (maps Ed), buildings needed, effect
-    ("house", "Carpenter's House I", 24e4, 1, [], "the Woodpecker gathers wood or saws planks (its own level per job); "
+    ("house", "Carpenter's House I", 24e4, 1, [], "the Woodpecker's house (it already works from Workbench II); "
                                                        "Woodpecker Rebirbs (up to 100, 9 milestones, Frenzy, golden trees)"),
     ("yard", "Order Yard", 16e4, 3, ["house"], "four repeatable local orders, reputation and decorations; "
                                                 "starter homes (Sparrow, Seagull 1, Dave)"),
@@ -380,13 +380,32 @@ def _book(c: "Carpentry") -> bool:
 MASTERY_SKILL = 50
 
 
+WOODPECKER_BENCH, WOODPECKER_SKILL = 2, 20   # game QL: Workbench >= 2 and skill >= 20 (Fb(20) XP), or House I built
+
+
+def woodpecker_unlocked(c: "Carpentry") -> bool:
+    """Game QL: the Woodpecker works once Workbench II is bought and Sawmill skill is 20 (Workbench II itself needs
+    skill 20, so in practice: right after Workbench II), or when Carpenter's House I is complete."""
+    house = next(b for b in BUILDINGS if b[0] == "house")
+    return ((c.workbench >= WOODPECKER_BENCH and skill_level(_n(c.prod.get("xp"))) >= WOODPECKER_SKILL)
+            or stage(_n(c.colony.get("house")), house[2]) == 3)
+
+
+def woodpecker_xp() -> float:
+    """Sawmill XP for skill WOODPECKER_SKILL (game Fb(20))."""
+    skill_level(0)
+    while len(XP) < WOODPECKER_SKILL:
+        skill_level(XP[-1] + 1)
+    return XP[WOODPECKER_SKILL - 1]
+
+
 def woodpecker_road(c: "Carpentry") -> dict | None:
     """The Sawmill only saws while you stand in the Carpentry workshop room (AUTO: 1 board = 1 wood per second).
-    The Woodpecker (Carpenter's House I in the Clearing) saws or chops while you're away, offline too. Simulate the
-    road: saw boards, buying Workbench II/III and every tool tier as soon as skill and planks allow (they raise planks
-    per board and XP per board), until skill 50 + Workbench III + 15 tools + Advanced Sawmill, then House I.
-    Returns boards (= wood = seconds of AUTO in the workshop), planks, twigs, wood paid for items, the steps."""
-    if c.mastery:
+    The Woodpecker saws or chops while you're away, offline too; it starts working at Workbench II + skill 20
+    (game QL). Road: saw boards to skill 20 (buying tool tiers that open on the way, since they raise planks and XP
+    per board), saw the planks for Workbench II, buy it. Returns boards (= wood = seconds of AUTO), twigs, wood paid
+    for items, the steps; None once the Woodpecker works."""
+    if woodpecker_unlocked(c):
         return None
     xp = _n(c.prod.get("xp"))
     bench, tools, planks = c.workbench, c.tools, c.res.get("plank", 0)
@@ -394,31 +413,26 @@ def woodpecker_road(c: "Carpentry") -> dict | None:
     boards = twigs = wood_items = 0.0
     steps = []
     book = 1.25 if _book(c) else 1.0
-    house = next(b for b in BUILDINGS if b[0] == "house")
     for _ in range(200):
-        if bench < 3 and skill_level(xp) >= BENCH[bench - 1][0]:
+        if bench >= WOODPECKER_BENCH and skill_level(xp) >= WOODPECKER_SKILL:
+            break
+        if bench < WOODPECKER_BENCH and skill_level(xp) >= BENCH[bench - 1][0]:
             nxt = ("bench", BENCH[bench - 1][1])
         elif tools < len(TOOLS) and skill_level(xp) >= TOOLS[tools][0] and bench >= TOOLS[tools][1]:
             sk, wb, tw, wd, pl = TOOLS[tools]
             nxt = ("tools", {"twigs": tw, "wood": wd, "plank": pl})
-        elif bench >= 3 and tools >= len(TOOLS) and skill_level(xp) >= MASTERY_SKILL:
-            nxt = ("mastery", dict(MASTERY_COST))
         else:
             nxt = None
-        # saw until the next item's skill and plank cost are both met (or the next skill gate when nothing is buyable)
         ppw = min(3, bench) * (1 + 0.1 * saw) * 2.5 ** (min(len(TOOLS), tools) / 5)
         xpb = 10 * ((1.5 if bench >= 3 else 1.25 if bench >= 2 else 1.0) + 0.25 * min(len(TOOLS), tools) / 5) * book
-        if nxt is None:
-            gates = [BENCH[bench - 1][0]] if bench < 3 else []
-            if tools < len(TOOLS):
-                gates.append(TOOLS[tools][0])
-            gates.append(MASTERY_SKILL)
-            target = min(g for g in gates if g > skill_level(xp))
+        if nxt is None:      # saw to the next skill gate (Workbench II / a tool tier / skill 20)
+            gates = [g for g in ([BENCH[bench - 1][0]] if bench < WOODPECKER_BENCH else [])
+                     + ([TOOLS[tools][0]] if tools < len(TOOLS) else []) + [WOODPECKER_SKILL] if g > skill_level(xp)]
+            target = min(gates)
             skill_level(0)
             while len(XP) < target:
                 skill_level(XP[-1] + 1)
-            need_xp = XP[target - 1] - xp
-            n = max(1, math.ceil(need_xp / (ppw * xpb)))
+            n = max(1, math.ceil((XP[target - 1] - xp) / (ppw * xpb)))
         else:
             n = max(0, math.ceil((nxt[1]["plank"] - planks) / ppw))
         boards += n
@@ -432,18 +446,13 @@ def woodpecker_road(c: "Carpentry") -> dict | None:
         wood_items += cost["wood"]
         if kind == "bench":
             bench += 1
-            steps.append(f"Workbench {'II' if bench == 2 else 'III'} at skill {BENCH[bench - 2][0]}")
-        elif kind == "tools":
-            tools += 1
+            steps.append(f"Workbench II at skill {BENCH[0][0]}")
         else:
-            steps.append(f"Advanced Sawmill at skill {MASTERY_SKILL}")
-            break
+            tools += 1
+            steps.append(f"tool tier {tools}")
     ppw = min(3, bench) * (1 + 0.1 * saw) * 2.5 ** (min(len(TOOLS), tools) / 5)
-    paid = _n(c.colony.get("house"))
-    h_boards = max(0.0, (house[2] - paid - max(0.0, planks)) / ppw)
     return {"boards": boards, "planks_now_ppw": planks_per_wood(c), "final_ppw": ppw, "twigs": twigs,
-            "wood_items": wood_items, "steps": steps, "house_boards": h_boards, "house_planks": house[2],
-            "tools_left": len(TOOLS) - c.tools, "skill": c.skill}
+            "wood_items": wood_items, "steps": steps, "skill": c.skill}
 
 
 # Plank buys that beat a Forest Management / Timber Recovery level: wood for their planks is held back first.

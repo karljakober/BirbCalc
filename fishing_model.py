@@ -338,11 +338,54 @@ def rods_to_tier(s: "Setup", tier: int) -> list[dict] | None:
     return out
 
 
+SEAGULL_FLOORS = (1, 2, 4, 6)       # game seagull routes expedition_f1/f2/f4/f6; other floors' fish are manual only
+FLOOR_TITLE = {10: "Vigil Woods"}   # game aQ: floor 10 = Night mode, needs Parrot Rebirb III (sn: rebirbCount >= 3)
+VIGIL_FLOOR, VIGIL_REBIRBS = 10, 3
+
+
+def floor_label(fl: int) -> str:
+    return f"{FLOOR_TITLE[fl]} (Expedition floor {fl})" if fl in FLOOR_TITLE else f"Expedition Floor {fl}"
+
+
+def manual_floor(fish_id: str) -> int | None:
+    """Expedition floor of a fish that seagulls can't fetch (you fish it yourself on that floor), else None."""
+    f = FISH.get(fish_id) or {}
+    fl = int(f.get("expeditionFloor") or 0)
+    return fl if f.get("type") == "expedition" and 0 < fl < 1000 and fl not in SEAGULL_FLOORS else None
+
+
+def expedition_setup_for(s: "Setup", fish_id: str) -> list[dict]:
+    """Manual fishing on a fish's Expedition floor: every owned rod/hook/lure, best per hour first. No bait row: no
+    bait boosts Expedition catches (Shiny Expedition Bait only raises the shiny chance)."""
+    fl = int((FISH.get(fish_id) or {}).get("expeditionFloor") or 0)
+    if not fl:
+        return []
+    rods, _, hooks, lures = gear_options(s)
+    prog, res = progression_fish(s), []
+    for r in rods:
+        for h in hooks:
+            for l in lures:
+                p = next((x["p"] for x in expedition_catch_table(s, fl, r, h, l, prog) if x["fish"]["id"] == fish_id), 0)
+                if p > 0:
+                    t = cycle_seconds(s, hook_id=h, lure_id=l)
+                    res.append({"rod": r, "bait": None, "hook": h, "lure": l, "p": p, "floor": fl,
+                                "per_hour": p * t["fish_per_hour"]})
+    cur_tier = ROD[s.rod_id]["tier"] if s.rod_id in ROD else None
+
+    def keep(x):
+        m = (ROD[x["rod"]]["tier"] == cur_tier) + (x["hook"] == s.hook_id) + (x["lure"] == s.lure_id)
+        return x["per_hour"] * (1 + STICKY * m)
+    return sorted(res, key=lambda x: -keep(x))
+
+
 def catch_block(s: "Setup", fish_id: str) -> str | None:
     """Why you can't catch fish_id yourself right now (None = catchable)."""
     f = FISH.get(fish_id)
     if not f:
         return "unknown fish"
+    if manual_floor(fish_id):
+        return (f"{floor_label(manual_floor(fish_id))} fish: seagulls can't fish there, so catch it yourself "
+                f"on an Expedition run to that floor")
     if f.get("type") == "expedition":
         return (f"Expedition Floor {f.get('expeditionFloor')} fish: send a seagull to that floor "
                 f"(needs Scout Gull and the floor reached)")
