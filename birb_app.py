@@ -80,6 +80,11 @@ class AppState:
         if self.cache is not None:
             self.cache = {**self.cache, key: list(self.tracker.state[key])}
 
+    def set_room(self, on: bool) -> None:
+        """Multiplayer switch: the save doesn't show whether you get the room bonus. The next poll recomputes the goals."""
+        self.tracker.state["inRoom"] = on
+        self.tracker.save()
+
     def snapshot(self, force: bool = False) -> dict:
         # a refresh takes a few seconds: if one is already running, answer with the last result instead of queueing
         # (queued polls made the browser drop connections)
@@ -107,14 +112,15 @@ class AppState:
             else:
                 self.last_error = f"live save unavailable ({e}); showing save.json"
                 save, rev = json.loads((HERE / "save.json").read_text(encoding="utf-8")), None
-        key = (rev, self.afk_hours)
+        in_room = bool(self.tracker.state.get("inRoom"))
+        key = (rev, self.afk_hours, in_room)
         if not force and self.cache is not None and key == self.cache_key:
             self.cache["now"] = time.time()
             self.cache["error"] = self.last_error
             return self.cache
         self.income.add(save, rev)
         rates = self.income.rates()
-        goals = bg.generate(save, rates, afk_hours=self.afk_hours)
+        goals = bg.generate(save, rates, afk_hours=self.afk_hours, in_room=in_room)
         newly = self.tracker.update(goals, save)
         self.recent_done = (newly + self.recent_done)[:20]
         s = fm.Setup.from_save(save)
@@ -123,7 +129,7 @@ class AppState:
         res["twigs"] = bg.have_amount({"save": save, "res": res}, "twigs")
         self.cache = {
             "now": time.time(), "revision": rev, "error": self.last_error,
-            "savedAt": (rev or 0) / 1000,
+            "savedAt": (rev or 0) / 1000, "inRoom": in_room,
             "resources": {k: {"name": bg.CURRENCY_NAMES.get(k, k), "have": bg.num(res.get(k)), "rate": rates.get(k)}
                           for k in ("popcorn", "goldenFeathers", "sunflowerSeeds", "goldenPopcorn", "monetariaMoneta", "twigs")},
             "stats": {"evolution": save.get("evolutionCount"), "rebirbs": save.get("rebirthCount"),
@@ -184,7 +190,12 @@ class Handler(BaseHTTPRequestHandler):
 
     def do_POST(self) -> None:
         u = urlparse(self.path)
-        gid = (parse_qs(u.query).get("id") or [""])[0]
+        q = parse_qs(u.query)
+        if u.path == "/api/room":
+            with APP.lock:
+                APP.set_room((q.get("on") or ["0"])[0] == "1")
+            return self._json({"ok": True})
+        gid = (q.get("id") or [""])[0]
         key = {"/api/pin": "pinned", "/api/dismiss": "dismissed"}.get(u.path)
         if not key or not gid:
             return self._json({"error": "bad request"}, 400)

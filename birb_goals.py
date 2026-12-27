@@ -3129,6 +3129,7 @@ def _road_rebirb(S: dict) -> None:
     S["fe"] += x
     S["best"] = max(S["best"], x)
     S["popcorn"] = 0.0
+    S["k"], S["gilded"] = S["k"] / S.get("gilded", 1.0), 1.0      # a Rebirb uses up the Gilded Flight charges
     for k_ in RESET_ON_REBIRB_GP:
         S["c"]["lvl"][k_] = 0
     S["steps"].append({"id": "rebirb", "name": "Rebirb (popcorn)", "cost": 0, "currency": "popcorn", "at_h": S["t"],
@@ -3284,7 +3285,7 @@ def dave_plan(ctx: dict, rates: dict) -> dict | None:
     S = {"c": c, "t": 0.0, "gp": have_amount(ctx, "goldenPopcorn"), "fe": have_amount(ctx, "goldenFeathers"),
          "best": best, "fe_other": max(0.0, measured_fe - rbm.cascade_per_h(best)) if casc else measured_fe,
          "popcorn": num((save.get("resources") or {}).get("popcorn")), "pc_rate": rates.get("popcorn") or 0,
-         "k": rbm.payout_per_popcorn(save) if casc else 0.0, "r0": r0,
+         "k": rbm.payout_per_popcorn(save) if casc else 0.0, "gilded": rbm.gilded_flight_mult(save), "r0": r0,
          "g0": dm.DesertState.from_save(save).gp_per_collect() or 1e-12,
          "pm0": dm.DesertState.from_save(save).popcorn_mult(), "seed_rate": rates.get("sunflowerSeeds") or 0,
          "steps": [], "final_rate": r0, "next_eval": 0.0, "evals": 0}
@@ -3372,7 +3373,12 @@ def gen_cascade(ctx: dict, rates: dict) -> list[Goal]:
               + (f", including Golden Popcorn Value (lvl {gpv}; its early levels are cheap to rebuy)" if gpv > 1 else "")
               + ". Golden Popcorn, feathers and the Rebirb shop are kept.")
     how = (f"Payout = popcorn ÷ 1000 × your multipliers = {fmt(a['k'])} feathers per popcorn; Golden Cascade pays 0.1%/s of "
-           f"your BEST payout ({fmt(a['best'])}) = {fmt(a['cascade_now'])} feathers/h now.")
+           f"your BEST payout ({fmt(a['best'])}) = {fmt(a['cascade_now'])} feathers/h now. "
+           + (f"Includes the x{rbm.ROOM_MULT:g} multiplayer room bonus: be in that room when you Rebirb."
+              if save.get(rbm.IN_ROOM_KEY) else
+              f"Join a public multiplayer room (or one with 2+ players) before you Rebirb: it pays x{rbm.ROOM_MULT:g} "
+              f"({fmt(a['payout'] * rbm.ROOM_MULT)} feathers now), and the higher payout also raises your best for good. "
+              f"In one already? Turn on Multiplayer at the top of the page."))
     check = {"kind": "path_at_least", "path": ["rebirthCount"], "value": rc + 1}
     if a["due"] or rebirb_due(ctx, rates):
         return [Goal(id=f"rebirb:cascade:{rc + 1}", category="Feathers",
@@ -6376,7 +6382,9 @@ def _locked_roadmap(ctx: dict, seen: set) -> list[Goal]:
                        extra={"penalty": 10, "held": "locked"})]
 
 
-def generate(save: dict, rates: dict, afk_hours: float | None = None) -> list[Goal]:
+def generate(save: dict, rates: dict, afk_hours: float | None = None, in_room: bool = False) -> list[Goal]:
+    if in_room:
+        save = {**save, rbm.IN_ROOM_KEY: True}
     ctx = ctx_from_save(save)
     ctx["_rates"] = rates
     try:

@@ -243,7 +243,9 @@ Quests complete automatically in game, and the checklist ticks them off from the
 - **Payout** = popcorn held ÷ 1000 × multipliers. That's linear in the popcorn you're holding when you Rebirb, so saving popcorn raises it directly. The multipliers:
   - (playtime mult, max 10) + (More Feathers − 1)
   - ×3 Golden Harvest, ×2 Rebirb Manipulation, × quest feather bonus
-  - × fish feather buff × Evolution count (from Evolution 2) × Auric Rebirb
+  - × feather multiplier (fish buffs, active hybrid, aquarium bonus, equipped tackle) × Evolution count (from Evolution 2) × Auric Rebirb × Golden Ascension
+  - × Gilded Flight: +5% per Golden Echo collected since the last Rebirb, max 50%. A Rebirb uses them up
+  - ×1.25 in a multiplayer room that is public or has 2+ players. The save doesn't show whether you're in one (nor does anything else on disk, and the game's network connections look the same either way), so the header has a **👥 Multiplayer** switch. It's off by default and remembered in `data/app_state.json`; it only changes the Rebirb payout
 - **Golden Cascade** pays 0.1% of your **best** Rebirb payout per second, forever. That's 3.6 × best per hour, and it's most of your feather income. A Rebirb below your best adds nothing to it.
 - **What a Rebirb resets.** Popcorn goes to 0 and every P-tree upgrade is wiped, including **Golden Popcorn Value and Auric Silo**, which you paid for in Golden Popcorn. Golden Popcorn, feathers and the Rebirb shop are kept.
 - **When to Rebirb (assumption).** Each run starts from ~0 popcorn, so your best grows fastest if you Rebirb at about e (2.7) × your best payout. Below that, a "Save popcorn" goal shows the target and how long it takes at your popcorn income. At or above it, a "Rebirb now" goal shows the payout and the new cascade rate.

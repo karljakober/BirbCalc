@@ -4,8 +4,11 @@ goldenRainAccumulator, and main-BtEqubGu.js Ja/Ya).
 - Payout (Golden Feathers) = floor(popcorn / 1000) x r x s, i.e. LINEAR in the popcorn you hold when you Rebirb.
   r = playtime mult (min(10, 1 + 0.01 x playTime minutes) with d_rebirth_playtime) + (More Feathers effect - 1),
       x3 Golden Harvest, x2 Rebirb Manipulation (desert), x(1 + quest feather_gain_mult)
-  s = fish feather buff x Evolution count (from Evolution 2) x Auric Rebirb (1 + Ya(golden popcorn held))
-      x Golden Ascension (1 + Ya(Echo Popcorn held) / 4)
+  s = feather_mult (fish buffs x active hybrid x aquarium bonus x equipped tackle) x Evolution count (from Evolution 2)
+      x Auric Rebirb (1 + Ya(golden popcorn held)) x Golden Ascension (1 + Ya(Echo Popcorn held) / 4)
+      x Gilded Flight (+5% per Golden Echo collected since the last Rebirb, max 50%; a Rebirb uses them up)
+  In a multiplayer room that is public or has 2+ players the game pays another x1.25 (ROOM_MULT). The save doesn't say
+  whether you're in one, so the page has a switch for it; birb_goals.generate puts it in the save copy as IN_ROOM_KEY.
 - Golden Cascade (d_golden_rain): +0.1% of your BEST Rebirb payout per second, forever (= 3.6 x best per hour).
   The best is the max over all Rebirbs, so a Rebirb only raises it if it pays more than the best.
 - A Rebirb sets popcorn to 0 and deletes every non-permanent P-tree upgrade, including Golden Popcorn Value and
@@ -19,11 +22,14 @@ from __future__ import annotations
 
 import math
 
+import breeding_model as bm
 import fishing_model as fm
 
 DB = 1000.0
 CASCADE_PER_S = 0.001
 DUE_RATIO = math.e
+ROOM_MULT = 1.25
+IN_ROOM_KEY = "_birbcalcInRoom"
 
 
 def _n(v) -> float:
@@ -56,11 +62,31 @@ def payout_per_popcorn(save: dict) -> float:
     except Exception:
         pass
     evo = int(save.get("evolutionCount") or 0)
-    s = fm.active_buff_mult(fm.Setup.from_save(save), "feather_mult") * (evo if evo >= 2 else 1)
+    s = feather_mult(save) * gilded_flight_mult(save) * (evo if evo >= 2 else 1)
     if su.get("d_archivist_auric_rebirb"):
         s *= 1 + _ya(_n((save.get("resources") or {}).get("goldenPopcorn")))
     s *= ascension_mult(save)
-    return r * s / DB
+    return r * s * room_mult(save) / DB
+
+
+def room_mult(save: dict) -> float:
+    return ROOM_MULT if save.get(IN_ROOM_KEY) else 1.0
+
+
+def feather_mult(save: dict) -> float:
+    """The game's getFishMultiplier("feather_mult"): fish buffs, active hybrid, aquarium bonus, equipped tackle."""
+    st = fm.Setup.from_save(save)
+    h = bm.active_hybrid(save)
+    return (fm.active_buff_mult(st, "feather_mult") * fm.aquarium_modifier(st, "feather_mult")
+            * fm.item_mult("feather_mult", st.bait_id, st.lure_id, st.hook_id)
+            * (bm.hybrid_effects(h, fm.FISH).get("feather_mult", 1.0) if h else 1.0))
+
+
+def gilded_flight_mult(save: dict) -> float:
+    """Gilded Flight: +5% Golden Feathers on the next Rebirb per Golden Echo collected, max 10 (then back to 0)."""
+    if not (save.get("sunflowerUpgrades") or {}).get("d_archivist_echo_gilded_flight"):
+        return 1.0
+    return 1 + .05 * min(10, max(0, math.floor(_n((save.get("echoGrove") or {}).get("gildedFlightCharges")))))
 
 
 def ascension_mult(save: dict, echo_popcorn: float | None = None) -> float:

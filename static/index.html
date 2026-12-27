@@ -95,6 +95,7 @@
   <h1>🐦 BirbCalc</h1>
   <div class="mode"><button id="m-active" onclick="setMode('active')">🎮 Active</button><button id="m-afk" onclick="setMode('afk')">😴 AFK</button></div>
   <label class="afkh" id="afkh" hidden>for <input id="afk-hours" type="number" min="1" max="16" step="1" onchange="setHours(this.value)"> h</label>
+  <div class="mode"><button id="m-room" aria-pressed="false" onclick="setRoom()" data-tip="Turn this on while you're in a multiplayer room that is public or has 2+ players: the game then pays x1.25 Rebirb feathers.&#10;The save doesn't show whether you're in one, so you have to set it yourself. A private room with only you in it gives no bonus.">👥 Multiplayer: off</button></div>
   <div id="resources" style="display:contents"></div>
   <div class="status" id="status">loading…</div>
 </header>
@@ -297,6 +298,18 @@ function toast(msg) {
 function setFilter(c) { filter = c; render(); }
 function setMode(m) { mode = m; localStorage.setItem("mode", m); if (state) render(); }
 function setHours(v) { afkHours = Math.max(1, Math.min(16, +v || 7)); localStorage.setItem("afkHours", afkHours); load(true); }
+async function setRoom() {
+  if (!state) return;
+  const on = !state.inRoom;
+  state.inRoom = on; renderRoom();      // show it at once; the goals follow when the refresh is done
+  try { await fetch(`/api/room?on=${on ? 1 : 0}`, { method: "POST" }); } catch { /* load() reports it */ }
+  load(true);
+}
+function renderRoom() {
+  const b = $("m-room"), on = !!state.inRoom;
+  b.classList.toggle("on", on); b.setAttribute("aria-pressed", on);
+  b.textContent = on ? "👥 Multiplayer: x1.25" : "👥 Multiplayer: off";
+}
 async function act(kind, id) {
   await fetch(`/api/${kind}?id=${encodeURIComponent(id)}`, { method: "POST" });
   load(false, true);
@@ -309,7 +322,7 @@ async function load(force = false, now = force) {
     const r = await fetch(`/api/state?afk=${afkHours}` + (force ? "&force=1" : ""));
     const j = await r.json();
     if (j.error && !j.goals) throw new Error(j.error);
-    state = j; render();
+    state = j; renderRoom(); render();
     if (j.artifactsPending) { clearTimeout(artTimer); artTimer = setTimeout(load, 2000); }   // still being worked out
   } catch (e) {
     $("status").innerHTML = `<span class="err">server unreachable: ${esc(e.message)}</span>`;
