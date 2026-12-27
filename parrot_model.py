@@ -160,6 +160,13 @@ def max_beatable(d: float, hp: float, regen: float, boss: bool = False) -> float
     return min(c / 2 * (regen + math.sqrt(regen * regen + 4 * hp * d / c)), d * KILL_TIME[boss])
 
 
+def _num(v) -> float:
+    try:
+        return float(v or 0)
+    except (TypeError, ValueError):
+        return 0.0
+
+
 class Parrot:
     def __init__(self, save: dict, artifacts: dict | None = None):
         p = save.get("parrot") or {}

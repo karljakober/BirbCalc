@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 import threading
 import time
 import traceback
@@ -33,7 +34,7 @@ STATIC = HERE / "static"
 
 def _artifact_plan(save: dict) -> dict | None:
     try:
-        return ao.plan(save)
+        return ao.plan(save, workers=max(1, min(4, (os.cpu_count() or 1) // 2)))
     except Exception as e:  # never break the page over the optimizer
         return {"error": str(e)}
 

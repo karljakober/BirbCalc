@@ -4,17 +4,21 @@ Rules (game code): 3 artifact slots, +1 at Parrot Rebirb I and +1 at Rebirb II (
 of the same artifact count (h0); mythic relics (Heart of the Veil / Watcher's Oath) use their own relic slot. Floor 1 drops
 only commons, Floor 2 up to uncommon, Floor 3+ everything up to legendary (rollRarity).
 
-Two objectives, both scored with the app's Parrot model (your current gear, SP and buffs, SP split re-optimised per set):
-  push - toughest boss you can beat in a duel (parrot_model.Parrot.best(boss=True)).
-  farm - SP per minute on your farm band: kill speed (damage incl. Storm Locket chains and Lone Strider momentum, which only
-         help in packs / between kills) x SP gain (books, Tempest Harp, Point Hoard), while still beating that band.
-Search: beam search over sets (top 60 partial sets per slot) + single-swap polish, over the artifacts that matter for
-the objective (clearly dominated plain-stat ones pruned). Checked against a full search on a live save: same sets.
+Objectives, all scored with the hit-by-hit fight simulator in artifact_sim.py (your current gear, SP and buffs):
+  boss    - toughest single boss the set beats.
+  packs   - toughest enemies it clears as 3 groups of 4.
+  singles - toughest enemies it clears as 4 lone enemies, one after another.
+  farm    - SP per minute on your farm band (3 groups of 4), while surviving it.
+Search: every possible set when there are few (your own artifacts), otherwise a beam search with a quick score, a full
+re-score of the best ones and single-swap polish. Checked against a full search on a live save.
 """
 from __future__ import annotations
 
+import itertools
 import math
+from concurrent.futures import ProcessPoolExecutor
 
+import artifact_sim as sim
 import expedition_model as em
 import parrot_model as pm
 
@@ -27,55 +31,46 @@ STAGES = [  # (label, slots, max rarity index that drops, floor the stage starts
     ("After Parrot Rebirb II (5 slots)", 5, 4, 6),
 ]
 STAT_KEYS = ("damage", "maxHealth", "lifeRegenMult", "maxHealthAdd", "lifeRegen", "attackSpeed")
-BEAM = 60
+OBJECTIVES = ("boss", "packs", "singles", "farm")
+FIGHT_EFFECTS = pm.EFFECT_DUEL | {"splitter_haste"}
+CHAIN_EFFECTS = {"storm_chain", "hunter_momentum"}      # only do something when there's another enemy
+BEAM, FINALISTS, FULL_SEARCH = 24, 30, 2500
 ALT_TOL = .03
-FARM_PACK = 2            # assumption: other enemies within Storm Locket's chain radius while farming
-FARM_MOMENTUM_UP = .8    # assumption: share of farming time Lone Strider's post-kill +20% attack speed is active
+
+
+def _keys(objective: str) -> tuple:
+    return STAT_KEYS if objective == "boss" else STAT_KEYS + ("moveSpeed",)
 
 
 def _useful(a: dict, objective: str) -> bool:
-    st = a.get("stats") or {}
-    combat = any(st.get(k) for k in STAT_KEYS)
-    eff = pm._eff_key(a.get("effect"))
-    if objective == "push":
-        return combat or eff in pm.EFFECT_DUEL
-    return combat or bool(eff)
+    st, eff = a.get("stats") or {}, pm._eff_key(a.get("effect"))
+    if any(st.get(k) for k in STAT_KEYS) or eff in FIGHT_EFFECTS:
+        return True
+    if objective == "boss":
+        return False
+    return eff in CHAIN_EFFECTS or bool(st.get("moveSpeed")) or (objective == "farm" and bool(eff))
 
 
-def _prune(cands: list[dict]) -> list[dict]:
-    """Drop plain-stat artifacts (no effect) that at least 3 other plain-stat ones beat or tie on every stat
-    (with 2 copies each, those already fill 5 slots)."""
-    keep = []
+def _prune(cands: list[dict], objective: str) -> list[dict]:
+    """Drop artifacts whose stats at least 3 plain-stat ones beat or tie (2 copies of each already fill 5 slots) and
+    whose effect does nothing for the objective."""
+    def live(a):
+        eff = pm._eff_key(a.get("effect"))
+        return eff in FIGHT_EFFECTS or (objective != "boss" and eff in CHAIN_EFFECTS) or (objective == "farm" and bool(eff))
+    keys, keep = _keys(objective), []
     for a in cands:
-        if a.get("effect"):
-            keep.append(a)
-            continue
         sa = a.get("stats") or {}
-        dom = sum(1 for b in cands if b is not a and not b.get("effect")
-                  and all((b.get("stats") or {}).get(k, 0) >= sa.get(k, 0) for k in STAT_KEYS)
-                  and any((b.get("stats") or {}).get(k, 0) > sa.get(k, 0) for k in STAT_KEYS))
+        dom = 0 if live(a) else sum(
+            1 for b in cands if b is not a
+            and all((b.get("stats") or {}).get(k, 0) >= sa.get(k, 0) for k in keys)
+            and any((b.get("stats") or {}).get(k, 0) > sa.get(k, 0) for k in keys))
         if dom < 3:
             keep.append(a)
     return keep
 
 
-def _farm_bonus(art: dict, items: list) -> float:
-    """Extra kill-speed factor from pack/kill effects while farming."""
-    n = {}
-    pw = {}
-    for a, inf in pm._capped(items):
-        k = pm._eff_key(a.get("effect"))
-        if k:
-            n[k] = n.get(k, 0) + 1
-            pw.setdefault(k, []).append(1 + .04 * inf)
-    f = 1.0
-    if "storm_chain" in pw:
-        p = sorted(pw["storm_chain"], reverse=True) + [0]
-        ratio = .9 * p[0] + .1 * p[1]
-        f *= 1 + ratio * min(FARM_PACK, 2 + n["storm_chain"] - 1) / 6
-    if "hunter_momentum" in n:
-        f *= (1 + art["attackSpeed"] + .2 * n["hunter_momentum"] * FARM_MOMENTUM_UP) / (1 + art["attackSpeed"])
-    return f
+def _inf_cap(a: dict) -> int:
+    return len(pm.INFUSE_COST[a["rarity"]])
 
 
 class Optimizer:
@@ -99,26 +94,36 @@ class Optimizer:
         seen = [RAR.index(a["rarity"]) for n_, a in self.by_name.items() if n_ in disc and a["rarity"] in RAR]
         self.access = max(seen) if seen else 0
         self.current = pm.equipped_items(par, self.arts)
-        self.farm_band = self.p.best_farm()
+        self.ex = sim.extras(save)
+        self.farm_band = self._farm_band()
+        inf = [i for _, i in self.current]
+        self.ideal_inf = round(sum(inf) / len(inf)) if inf else 0      # compare "ideal" sets at your usual infusion
+
+    def _farm_band(self) -> tuple[int, int, float]:
+        """Deepest (floor, band, health) where the equipped set survives 3 groups of 4."""
+        f = self.fighter(self.current, self.floor)
+        bands = sorted(((fl, b, pm.band_health(fl, b)) for fl in range(1, self.floor + 1) for b in range(5)),
+                       key=lambda x: x[2], reverse=True)
+        return next((x for x in bands if sim.clear_time(f, x[2], "packs") < math.inf), bands[-1])
 
     # ---- scoring
-    def _variant(self, items: list, floor: int) -> "pm.Parrot":
-        q = self.p.variant()
-        q.art = pm.artifact_set_bonus(items, floor)
-        return q
+    def fighter(self, items: list, floor: int, boss: bool = False) -> "sim.Fighter":
+        return sim.fighter(self.p, self.ex, items, floor, boss)
 
-    def score(self, items: list, objective: str, floor: int) -> float:
-        q = self._variant(items, floor)
-        if objective == "push":
-            return q.best(0, boss=True)[0]
-        f, b, h = self.farm_band
-        if q.best(0)[0] < h:
-            return 0.0
-        d, _, _ = q.stats()
-        return d * _farm_bonus(q.art, items) * q.art["sp_mult"]
+    def score(self, items: list, objective: str, floor: int, quick: bool = False,
+              guess: float | None = None) -> float:
+        """quick: one enemy attack rate and a coarse limit, good enough to rank candidates."""
+        f = self.fighter(items, floor, objective == "boss")
+        if objective == "farm":
+            t = sim.clear_time(f, self.farm_band[2], "packs")
+            gap = sim.PACK_GAP / (sim.SPEED * f.move)                  # flight to the next groups
+            return 60 / (t + gap) * pm.artifact_set_bonus(items, floor)["sp_mult"]
+        if quick:
+            return sim.toughest(f, objective, guess, .01)
+        return sim.power(f, objective, guess)
 
     # ---- search
-    def best_set(self, objective: str, slots: int, max_rar: int, floor: int, owned_only: bool) -> tuple[float, list]:
+    def best_set(self, objective: str, slots: int, max_rar: int, floor: int, owned_only: bool, inf: int = 0) -> tuple[float, list]:
         pool = []
         for a in self.by_name.values():
             if a["rarity"] not in RAR or RAR.index(a["rarity"]) > max_rar or not _useful(a, objective):
@@ -126,13 +131,16 @@ class Optimizer:
             if owned_only and a["name"] not in self.owned:
                 continue
             pool.append(a)
-        pool = _prune(pool)
+        self.last_alt = None
+        pool = _prune(pool, objective)
         caps = {a["name"]: (min(2, len(self.owned.get(a["name"], []))) if owned_only else 2) for a in pool}
         pool = [a for a in pool if caps[a["name"]] > 0]
         if not pool:
             return 0.0, []
         k = min(slots, sum(caps.values()))
         memo: dict = {}
+        rough: dict = {}
+        start = [None]          # where quick() starts looking; only set at fixed points, so results never depend on the order
 
         def items_of(sig):
             used: dict = {}
@@ -140,24 +148,39 @@ class Optimizer:
             for n_ in sig:
                 c = used.get(n_, 0)
                 used[n_] = c + 1
-                out.append((self.by_name[n_], self.owned[n_][c] if owned_only else 0))
+                out.append((self.by_name[n_], self.owned[n_][c] if owned_only else min(inf, _inf_cap(self.by_name[n_]))))
             return out
 
         def sc(sig):
             if sig not in memo:
-                memo[sig] = self.score(items_of(sig), objective, floor)
+                memo[sig] = self.score(items_of(sig), objective, floor, guess=rough.get(sig))
             return memo[sig]
+
+        def quick(sig):
+            if sig not in rough:
+                rough[sig] = self.score(items_of(sig), objective, floor, quick=True, guess=start[0])
+            return rough[sig]
 
         def can_add(sig, n_):
             return sig.count(n_) < caps[n_]
 
         names = [a["name"] for a in pool]
-        # beam search: grow sets one artifact at a time, keep the best partial sets
-        beam = [()]
-        for _ in range(k):
-            nxt = {tuple(sorted(b + (n_,))) for b in beam for n_ in names if can_add(b, n_)}
-            beam = sorted(nxt, key=sc, reverse=True)[:BEAM]
-        best = beam[0]
+        sets = None
+        if objective != "farm":
+            start[0] = quick((max(names, key=lambda n_: (quick((n_,)), n_)),)) or None
+        if math.comb(len(names) + k - 1, k) <= FULL_SEARCH:
+            sets = [c for c in itertools.combinations_with_replacement(sorted(names), k)
+                    if all(c.count(n_) <= caps[n_] for n_ in set(c))]
+            if objective != "farm" and len(sets) > 2 * FINALISTS:
+                sets = sorted(sets, key=lambda c: (-quick(c), c))[:2 * FINALISTS]
+        else:                                      # grow sets one artifact at a time, keep the best partial sets
+            beam = [()]
+            for _ in range(k):
+                nxt = {tuple(sorted(b + (n_,))) for b in beam for n_ in names if can_add(b, n_)}
+                beam = sorted(nxt, key=lambda c: (-quick(c), c))[:BEAM]
+                start[0] = quick(beam[0]) or None if objective != "farm" else None
+            sets = sorted((c for c in rough if len(c) == k), key=lambda c: (-rough[c], c))[:FINALISTS]
+        best = min(sets, key=lambda c: (-sc(c), c))
         # polish: single swaps until nothing improves
         improved = True
         while improved:
@@ -167,45 +190,80 @@ class Optimizer:
                     if n_ == best[i_]:
                         continue
                     cand = tuple(sorted(best[:i_] + best[i_ + 1:] + (n_,)))
-                    if cand.count(n_) <= caps[n_] and sc(cand) > sc(best) * (1 + 1e-9):
+                    if cand.count(n_) <= caps[n_] and (cand in memo or quick(cand) > .95 * quick(best)) \
+                            and sc(cand) > sc(best) * (1 + 1e-9):
                         best, improved = cand, True
                         break
                 if improved:
                     break
         self.last_alt = None                       # a quite different set that is nearly as good (within ALT_TOL)
         top = sc(best)
-        for sig, v in sorted(memo.items(), key=lambda kv: -kv[1]):
-            if len(sig) != k or v < top * (1 - ALT_TOL):
+        for sig, v in sorted(memo.items(), key=lambda kv: (-kv[1], kv[0])):
+            if top <= 0 or v < top * (1 - ALT_TOL):
                 break
+            if len(sig) != k:
+                continue
             diff = len(sig) - sum(min(sig.count(n_), best.count(n_)) for n_ in set(sig))
             if diff >= 2:
                 self.last_alt = (v / top - 1, items_of(sig))
                 break
         return top, items_of(best)
 
-    def plan(self) -> dict:
-        cur_push = self.score(self.current, "push", self.floor)
-        cur_farm = self.score(self.current, "farm", self.floor)
-        stages = []
+    def search(self, job: tuple) -> tuple:
+        """best_set(*job) plus its near-tie alternative."""
+        sc, items = self.best_set(*job)
+        return sc, items, self.last_alt
+
+    def plan(self, workers: int = 0) -> dict:
+        cur = {o: self.score(self.current, o, self.floor) for o in OBJECTIVES}
+        rows, jobs = [], []
         for label, slots, rar, fl in STAGES:
             mr = min(rar, self.access)
             now = slots == self.slots and (rar == 4 or self.floor <= fl)
             floor = self.floor if now else fl
-            row = {"label": label, "slots": slots, "maxRarity": RAR[mr], "floor": floor, "current": now}
-            for obj in ("push", "farm"):
-                sc, items = self.best_set(obj, slots, mr, floor, owned_only=False)
-                row[obj] = _names(items)
+            rows.append({"label": label, "slots": slots, "maxRarity": RAR[mr], "floor": floor, "current": now})
+            for obj in OBJECTIVES if now else ("boss", "packs"):
+                jobs.append((len(rows) - 1, (obj, slots, mr, floor, False, self.ideal_inf if now else 0)))
                 if now:
-                    osc, oitems = self.best_set(obj, slots, mr, floor, owned_only=True)
-                    cur = cur_push if obj == "push" else cur_farm
-                    row[obj + "Owned"] = _names(oitems)
-                    if self.last_alt:
-                        row[obj + "OwnedAlt"] = {"items": _names(self.last_alt[1]), "vs": self.last_alt[0]}
-                    row[obj + "OwnedGain"] = osc / cur - 1 if cur > 0 else None
-                    row[obj + "IdealGain"] = sc / cur - 1 if cur > 0 else None
-            stages.append(row)
+                    jobs.append((len(rows) - 1, (obj, slots, mr, floor, True)))
+        for (i, job), (sc, items, alt) in zip(jobs, _run(self, [j for _, j in jobs], workers)):
+            row, obj, owned = rows[i], job[0], job[4]
+            gain = sc / cur[obj] - 1 if cur[obj] > 0 and items else None
+            if owned:
+                row[obj + "Owned"], row[obj + "OwnedGain"] = _names(items), gain
+                if alt:
+                    row[obj + "OwnedAlt"] = {"items": _names(alt[1]), "vs": alt[0]}
+            else:
+                row[obj] = _names(items)
+                if row["current"]:
+                    row[obj + "IdealGain"] = gain
+        stages = rows
         return {"slots": self.slots, "access": RAR[self.access], "floor": self.floor, "equipped": _names(self.current),
-                "farmBand": {"floor": self.farm_band[0], "band": self.farm_band[1]}, "stages": stages}
+                "farmBand": {"floor": self.farm_band[0], "band": self.farm_band[1]}, "idealInfusion": self.ideal_inf,
+                "stages": stages}
+
+
+_WORKER: "Optimizer | None" = None
+
+
+def _init_worker(save: dict) -> None:
+    global _WORKER
+    _WORKER = Optimizer(save)
+
+
+def _work(job: tuple) -> tuple:
+    return _WORKER.search(job)
+
+
+def _run(o: Optimizer, jobs: list[tuple], workers: int) -> list[tuple]:
+    """Every search, in separate processes when workers > 1 (faster, and the web page stays responsive)."""
+    if workers > 1:
+        try:
+            with ProcessPoolExecutor(workers, initializer=_init_worker, initargs=(o.save,)) as ex:
+                return list(ex.map(_work, jobs))
+        except (OSError, RuntimeError):      # processes can't start here: do it in this one
+            pass
+    return [o.search(j) for j in jobs]
 
 
 def _names(items: list) -> list[dict]:
@@ -221,10 +279,16 @@ _CACHE: dict = {}
 
 
 def _key(save: dict) -> str:
-    """What affects the answer: inventory, equipped set, gear, skills, rebirbs, floor."""
+    """What affects the answer: artifacts, gear, floor, and the Parrot's strength. Only the balance between the skills
+    and the rough size of the total matter, so plain SP growth doesn't trigger a new search every minute."""
     par = save.get("parrot") or {}
-    return repr((sorted(repr((i.get("name"), i.get("count"), i.get("infusionLevel"))) for i in par.get("artifactInventory") or []),
-                 par.get("equippedArtifacts"), par.get("equipmentUpgrades"), par.get("skills"), par.get("skillPoints"),
+    sk = [pm._num((par.get("skills") or {}).get(k)) for k in ("hp", "damage", "lifeRegen")]
+    free = pm._num(par.get("skillPoints"))
+    tot = max(1.0, sum(sk) + free)
+    return repr((sorted(repr((i.get("name"), i.get("count"), i.get("infusionLevel"))) for i in par.get("artifactInventory") or []
+                        if "Aura" not in str(i.get("name"))),
+                 par.get("equippedArtifacts"), par.get("equipmentUpgrades"), [round(x / tot, 1) for x in sk], round(free / tot, 1),
+                 round(math.log2(tot)), {k: round(v, 1) for k, v in sim.extras(save).items()},
                  em.parrot_rebirbs(save), em.highest_floor(save), pm.temper_levels(save)))
 
 
@@ -233,12 +297,12 @@ def cached(save: dict) -> dict | None:
     return _CACHE.get(_key(save))
 
 
-def plan(save: dict, p: "pm.Parrot | None" = None) -> dict:
+def plan(save: dict, p: "pm.Parrot | None" = None, workers: int = 0) -> dict:
     """Cached on _key(save)."""
     key = _key(save)
     res = _CACHE.get(key)
     if res is None:
-        res = Optimizer(save, p).plan()
+        res = Optimizer(save, p).plan(workers)
         _CACHE.clear()
         _CACHE[key] = res
     return res
