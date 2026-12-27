@@ -1102,7 +1102,7 @@ def gen_manual_floor_fish(ctx: dict) -> list[Goal]:
             bits.append(f"{f['name']} ({f['rarity']}, {et} x{eff.get('value', 1):g}): {gear_txt(b)}, {hm_txt(ht)}")
         need_hm = not hm_owned and all(r[0]["worth"] for r in rows)
         best_h = min(r[0]["h"] for r in rows)
-        quick = best_h <= 100 and not need_hm
+        quick = best_h <= LONG_SHOT_H and not need_hm
         lead = (f"Seagulls can't fish {lbl}, so these only come from your own casts there. " if manual else
                 f"Seagulls fish {lbl} too, but rarely land these; by hand with Hook Memory it's much faster. ")
         detail = (lead + "; ".join(bits) + "."
@@ -1784,7 +1784,7 @@ def gen_carpentry(ctx: dict, rates: dict) -> list[Goal]:
     c = cpm.Carpentry(save)
     out: list[Goal] = []
     twig_rate = rates.get("twigs") or 0
-    wplan = cpm.wood_plan(c, rates.get("wood") or 0)
+    wplan = cpm.sawmill_plan(c, rates.get("wood") or 0, twig_rate)
     reserve, plank_first = cpm.plank_reserve(c)
     ppw = cpm.planks_per_wood(c)
     wood_r = rates.get("wood") or 0
@@ -1817,12 +1817,19 @@ def gen_carpentry(ctx: dict, rates: dict) -> list[Goal]:
             out += _woodpecker_road_goal(c, ctx, rates)
         for i in items:
             wp = wplan.get(i["key"]) if area == "Sawmill" and not i["lock"] else None
-            if wp and wp["now"] == wp["from"] and c.res.get("wood", 0) >= i["cost"]["wood"] and (not c.workshop or reserve):
+            final = bool(wp) and wp["target"] > wp["from"]       # one goal up to the last level worth buying
+            if wp and i["key"] in ("forestry", "timber") and wp["now"] == wp["from"] \
+                    and c.res.get("wood", 0) >= i["cost"]["wood"] and (not c.workshop or reserve):
                 continue    # affordable only with the wood kept for the Sawmill workshop / Reinforced planks: not now
-            if wp and wp["now"] > wp["from"] + 1:     # several levels fit: one goal up to that level
-                i = {**i, "level": wp["now"], "cost": {"twigs": 0, "wood": wp["cost"], "plank": 0},
-                     "check": {**i["check"], "value": wp["now"]}}
+            if wp and not final and wood_r and (twig_rate or i["key"] != "saw"):
+                continue    # at its final level: the next one costs more than it's worth at today's income
+            n_now = wp["now"] - wp["from"] if final else 0
+            if final:
+                i = {**i, "level": wp["target"], "cost": wp["cost"] if n_now else wp["next"],
+                     "check": {**i["check"], "value": wp["target"]}}
             short = c.short_of(i["cost"])
+            if final and not n_now:                             # what's missing after the buys planned before this one
+                short = {k: v - wp["left"][k] for k, v in i["cost"].items() if v > wp["left"][k]} or short
             cur = "twigs" if i["cost"].get("twigs") else ("plank" if i["cost"].get("plank") else "wood")
             total = sum(i["cost"].values()) or 1
             have_frac = min((min(1.0, c.res.get(k, 0) / v) for k, v in i["cost"].items() if v), default=1.0)
@@ -1832,7 +1839,7 @@ def gen_carpentry(ctx: dict, rates: dict) -> list[Goal]:
             gain = 0.0
             if i["key"] == "forestry":
                 f0 = wp["from"] if wp else i["level"] - 1
-                gain = cpm.forestry_mult(i["level"], c.expansion) / cpm.forestry_mult(f0, c.expansion) - 1
+                gain = cpm.forestry_mult(f0 + max(1, n_now), c.expansion) / cpm.forestry_mult(f0, c.expansion) - 1
             prod_gain = {"pollinator": 0.25}.get(i["key"], 0.0)
             if i["lock"]:
                 title = f"Unlock {i['name']}{lvl} (after {i['lock']})"
@@ -1840,25 +1847,32 @@ def gen_carpentry(ctx: dict, rates: dict) -> list[Goal]:
                 title = f"{area}: {i['name']}{lvl}"
             wtxt = ""
             if wp:
-                n_up = i["level"] - wp["from"]
-                if n_up > 1:
-                    title += f" (+{n_up} levels)"
-                if wp["target"] > i["level"]:
-                    title += f", aim for lvl {wp['target']}"
+                if n_now:
+                    title += f" (+{n_now} now)"
                 wr = rates.get("wood") or 0
-                worth = ((f" Target lvl {wp['target']}: a level is worth it while it costs at most {cpm.WOOD_HOURS:g} h of "
-                          f"wood income ({fmt(wr)}/h)") if wp["target"] > wp["from"] else
-                         (f" A level is worth it while it costs at most {cpm.WOOD_HOURS:g} h of wood income"
-                          + (f" ({fmt(wr)}/h); the next one costs more, so this one is optional" if wr else
-                             "; wood income isn't measured yet, so there's no target level beyond what you can afford")))
-                wtxt = (worth
-                        + ("; Forest Management and Timber Recovery are planned together, with 600 wood kept for the Sawmill workshop "
-                           "(needs both at 5)" if not c.workshop else "")
-                        + (f"; {fmt(reserve)} wood is kept to saw the planks for "
-                           + " and ".join(p["name"] for p in plank_first) + " first (they multiply popcorn/seeds)"
-                           if c.workshop and reserve else "")
-                        + (f". After this, ~{fmt(wp['target_cost'])} more wood to the target"
-                           if wp["target"] > i["level"] else "") + ".")
+                hrs = f"{cpm.WOOD_HOURS:g} h of "
+                if i["key"] == "tools":
+                    wtxt = (f" Final tier {wp['target']}: " + ("the last one; all 15 are needed for the Advanced Sawmill"
+                            if wp["target"] == len(cpm.TOOLS) else "the highest your Sawmill skill and Workbench allow today"))
+                elif i["key"] == "saw":
+                    inc = f"wood ({fmt(wr)}/h) and twig ({fmt(twig_rate)}/h) income"
+                    wtxt = (f" Final lvl {wp['target']}: a level is worth it while it costs at most {hrs}{inc}, less as its "
+                            "gain shrinks (each adds +10% of the base planks)" if final else
+                            " Wood or twig income isn't measured yet, so there's no final level to aim for")
+                else:
+                    wtxt = (f" Final lvl {wp['target']}: a level is worth it while it costs at most {hrs}wood income ({fmt(wr)}/h)"
+                            if final else f" A level is worth it while it costs at most {hrs}wood income"
+                            "; wood income isn't measured yet, so there's no final level to aim for")
+                    wtxt += ("; Forest Management and Timber Recovery are planned together, with 600 wood kept for the Sawmill "
+                             "workshop (needs both at 5)" if not c.workshop else "")
+                    wtxt += (f"; {fmt(reserve)} wood is kept to saw the planks for "
+                             + " and ".join(p["name"] for p in plank_first) + " first (they multiply popcorn/seeds)"
+                             if c.workshop and reserve else "")
+                if final and n_now and wp["target"] > wp["now"]:
+                    wtxt += f". After this, {_carp_cost_txt(wp['rest'])} more to lvl {wp['target']}"
+                elif final and not n_now and wp["target"] > wp["from"] + 1:
+                    wtxt += f". All {wp['target'] - wp['from']} levels cost {_carp_cost_txt(wp['rest'])}"
+                wtxt += "."
             eta = None
             if not i["lock"]:
                 if not short:
@@ -1867,7 +1881,10 @@ def gen_carpentry(ctx: dict, rates: dict) -> list[Goal]:
                     rs = [rates.get(k) or 0 for k in short]
                     if all(r > 0 for r in rs):
                         eta = max(v / r * 3600 for v, r in zip(short.values(), rs))
-            detail = (f"{i['desc'][0].upper() + i['desc'][1:]}. Costs {_carp_cost_txt(i['cost'], c.res)}."
+            detail = (f"{i['desc'][0].upper() + i['desc'][1:]}. "
+                      + (f"Lvl {wp['from']} → {wp['now']} now costs" if n_now else
+                         f"Next level ({wp['from'] + 1}) costs" if final else "Costs")
+                      + f" {_carp_cost_txt(i['cost'], c.res)}."
                       + (f" Paid {fmt(i['paid'])}/{fmt(i['total'])} planks; each stage is 30/70/100%." if i.get("total") else "")
                       + (f" +{gain * 100:.0f}% twig gains." if gain else "") + wtxt)
             bonus = 8 if prod_gain else 10 if i["key"] in ("bench", "tools", "mastery") else 4   # road to the Woodpecker
@@ -2658,6 +2675,63 @@ def _hybrid_weighted(h: dict) -> float:
     return sum(bm.EFFECT_WEIGHT.get(e, .2) * (m - 1) for e, m in bm.hybrid_effects(h, fm.FISH).items())
 
 
+LONG_SHOT_H = 100          # a fish that takes more hours of your own fishing than this (90% odds) is a long shot
+FISH_FIRST_GAIN = 1.05     # catch better parents first only if the hybrid gets at least this much better
+
+
+def _catchable_parents(ctx: dict, reserved: dict, types=None) -> list[dict]:
+    """Breedable fish you have no spare copy of but can catch yourself without it being a long shot, as candidate rows
+    with "hours" and "need" (copies to catch, on top of those kept for crafting). Fish no better than a spare one you
+    own (same buff, value and rarity) are left out. types: only these breeding effects."""
+    inv, own, out = ctx["setup"].inventory, {}, []
+    spare = bm.candidates(ctx["save"], fm.FISH, reserved)
+    for x in spare:
+        own.setdefault(bm.beff(x["fish"])["type"], []).append((bm.beff(x["fish"])["value"], bm.TIER[x["fish"]["rarity"]]))
+    have = {fm.base_id(x["id"]) for x in spare}
+    for f in GD["fish"]:
+        fid, e = f["id"], bm.beff(f)
+        if fid in have or not e or e["type"] not in bm.BREEDABLE or (types and e["type"] not in types):
+            continue
+        if any(v >= e["value"] and t >= bm.TIER[f["rarity"]] for v, t in own.get(e["type"], [])):
+            continue
+        b, fl = _fish_setup(ctx, fid)
+        if not b or (fl and floor_gate(ctx, fl)):
+            continue
+        need = max(1, reserved.get(fid, 0) + 1 - int(inv.get(fid, 0)))
+        ht = hm_time(ctx, fid, b, need)
+        if ht["h"] <= LONG_SHOT_H and (ht["owned"] or not ht["worth"]):     # else: wait for Hook Memory
+            out.append({"id": fid, "fish": f, "count": 1, "hours": ht["h"], "need": need, "setup": b})
+    return out
+
+
+def _fish_first_goal(ctx: dict, reserved: dict, now: dict, pairs: list[dict], value, gain_txt, what: str,
+                     note: str = "", extra: dict | None = None) -> Goal | None:
+    """Catch better parents before breeding `now` (the best pair you own)? pairs: ranked with _catchable_parents in the
+    pool; value(pair) -> strength. Takes the quickest pair within 5% of the strongest one that isn't a long shot."""
+    miss = lambda p: [x for x in (p["a"], p["b"]) if x.get("hours") is not None]
+    hours = lambda p: sum(x["hours"] for x in miss(p))
+    better = [p for p in pairs if miss(p) and hours(p) <= LONG_SHOT_H and value(p) >= FISH_FIRST_GAIN * value(now)]
+    if not better:
+        return None
+    top = max(value(p) for p in better)
+    p = min((q for q in better if value(q) >= top / FISH_FIRST_GAIN), key=lambda q: (hours(q), -value(q)))
+    catch = miss(p)
+    label = lambda x: (f"{x['need']} " if x["need"] > 1 else "") + x["fish"]["name"]
+    inv = ctx["setup"].inventory
+    src = ". ".join(fish_source(ctx, x["id"], x["need"])[0] for x in catch)
+    kept = [x for x in catch if reserved.get(x["id"], 0)]
+    keep_txt = "".join(f" You have {int(inv.get(x['id'], 0))} {x['fish']['name']}, and {reserved[x['id']]} are kept for a "
+                       f"rod/hook/lure you haven't crafted, so breeding needs one on top of those." for x in kept)
+    return Goal(id="breeding:catch:" + ":".join(sorted((p["a"]["id"], p["b"]["id"]))), category="Nest",
+                title=f"Nest: catch {_join_and([label(x) for x in catch])} first, then breed {what}{_pair_txt(p)} ({gain_txt(p)})",
+                detail=(f"{note}A better hybrid than the best pair you own now ({_pair_txt(now)}, {gain_txt(now)}), for "
+                        f"~{hours_txt(hours(p))} of fishing. {src}.{keep_txt} Then breed them for {fmt(p['moneta'])} Moneta; "
+                        f"both fish are consumed. Odds: {_odds_txt(p['odds'])}. Don't want to fish? Breed {_pair_txt(now)} now."),
+                progress=0, eta_s=hours(p) * 3600, action_now=False,
+                check={"kind": "fish_at_least", "counts": {x["id"]: int(inv.get(x["id"], 0)) + x["need"] for x in catch}},
+                extra={"gear": [gear_item(x["id"], x["setup"]) for x in catch], **(extra or {})})
+
+
 def _expedition_hybrid_goal(ctx: dict, st: dict, reserved: dict, moneta: float, rates: dict) -> list[Goal]:
     """Spare hybrid slot -> breed an Expedition (Parrot) hybrid to switch to before boss pushes."""
     save = ctx["save"]
@@ -2696,11 +2770,22 @@ def _expedition_hybrid_goal(ctx: dict, st: dict, reserved: dict, moneta: float, 
                 if have else
                 "Fills your empty 2nd hybrid slot." if len(hybrids) < cap else
                 "Your slots are full: when it hatches the app says which one to replace (not your main hybrid).")
+    slot_note = (f"It replaces your Expedition hybrid (+{cur:.0%})"
+                 + (", a same-buff one that can't be bred anymore, so that's permanent." if old_leg else ".")
+                 if have else slot_txt)
     boss_left = any(em.boss_clears(save).get(f, 0) == 0 for f in range(1, 10))
     why = ("Switch to it before a boss push and back after; only the active hybrid counts and switching is free. "
            if boss_left else
            "Optional: every Floor 1–9 boss is already beaten, so this only helps if you push Floor 10 or want faster "
            "Expedition kills — while it's active your main hybrid's buff is off. Skip it otherwise. ")
+    more = _catchable_parents(ctx, reserved, bm.PARROT_COMBAT)
+    first = _fish_first_goal(ctx, reserved, p, bm.parrot_pairs(save, fm.FISH, power, reserved, extra=more) if more else [],
+                             lambda q: 1 + q["gain"], lambda q: f"bosses ~+{q['gain']:.0%}", "an Expedition hybrid, ",
+                             why + slot_note + " ", {"bonus": 8} if boss_left else {"penalty": 4, "priority": -5})
+    if first:
+        if not boss_left:
+            first.title += " — optional"
+        return [first]
     return [Goal(id=f"breeding:expedition:{a['id']}:{b['id']}", category="Nest",
                  title=f"Nest: breed an Expedition hybrid, {_pair_txt(p)} (bosses ~+{p['gain']:.0%})"
                        + ("" if boss_left else " — optional"),
@@ -2827,6 +2912,12 @@ def gen_breeding(ctx: dict, rates: dict) -> list[Goal]:
         cur_txt = f" Replaces your active x{act_val[1]:.2f} {bm.EFFECT_NAME.get(act_val[0], act_val[0])} hybrid."
     else:
         cur_txt = ""
+    more = _catchable_parents(ctx, reserved)
+    first = _fish_first_goal(ctx, reserved, p, bm.best_pairs(save, fm.FISH, None, reserved, more) if more else [],
+                             lambda q: q["score"], lambda q: f"permanent ~{_mults_txt(q['mults'])}", "",
+                             cur_txt.strip() + " " if cur_txt else "", {"bonus": 10})
+    if first:
+        return out + [first]
     alts = "; ".join(f"{_pair_txt(q)} ({_mults_txt(q['mults'])})" for q in pairs[1:4])
     likely = sorted((r for r, v in p["odds"].items() if v), key=lambda r: -p["odds"][r])[:2]
     hatch_txt = " / ".join(f"{r} {_h(bm.hatch_seconds(save, r))}" for r in likely)
@@ -4491,9 +4582,10 @@ def apply_seed_spend_order(ctx: dict, rates: dict, goals: list[Goal]) -> list[Go
     if not holders or not spenders:
         return goals
     ready = [g for g in holders if g.action_now]
-    soon = sorted(((float(g.extra["cost"]) - have) / rate, g) for g in holders
+    soon = sorted((((float(g.extra["cost"]) - have) / rate, g) for g in holders
                   if not g.action_now and rate > 0 and float(g.extra["cost"]) > have
-                  and (float(g.extra["cost"]) - have) / rate <= SEED_HOLD_WAIT_H)
+                  and (float(g.extra["cost"]) - have) / rate <= SEED_HOLD_WAIT_H),
+                  key=lambda t: t[0])
     short = lambda g: re.sub(r"^(Buy |Seeds menu: |Cooperation: )", "", BUY_N_RE.sub("", g.title)).split(" (")[0]
     for sp in spenders:
         cost = float(sp.extra.get("cost") or 0)
@@ -5132,7 +5224,7 @@ def gen_desert(ctx: dict, rates: dict) -> list[Goal]:
         long_shot = need_hm = False
         if cur in fm.FISH and have < cost:
             src, fh = fish_source(ctx, cur, int(cost - have))
-            long_shot = fh is None or fh > 100
+            long_shot = fh is None or fh > LONG_SHOT_H
             b_, _ = _fish_setup(ctx, cur)
             need_hm = bool(b_) and hm_time(ctx, cur, b_, int(cost - have))["worth"] and not fm.hm_state(ctx["save"])["owned"]
             detail += " Get it: " + src + "." + (" Not worth farming before Hook Memory: unlock it first." if need_hm else
@@ -5763,6 +5855,8 @@ def is_done(check: dict, ctx: dict) -> bool:
         return all(i in s.in_aquarium for i in check["ids"]) and all(i in s.shiny_released for i in check.get("shiny", []))
     if k == "have_or_housed":
         return all(i in s.in_aquarium or s.inventory.get(i, 0) > 0 for i in check["ids"])
+    if k == "fish_at_least":
+        return all(s.inventory.get(i, 0) >= n for i, n in check["counts"].items())
     if k == "aq_points":
         return fm.aquarium_points(s) >= check["value"]
     if k == "reel_mult_at_least":
@@ -5955,7 +6049,7 @@ def _merge_buys(goals: list[Goal], parts: list[Goal], gid: str, title: str, wher
     for g in parts:
         ck = g.check or {}
         checks += ck["checks"] if ck.get("kind") == "all" else [ck]
-    merged = Goal(id=gid + ":" + ":".join(f"{(c.get('id') or c.get('kind'))}-{c.get('level')}" for c in checks),
+    merged = Goal(id=gid + ":" + ":".join(f"{c.get('id') or (c.get('path') or [c.get('kind')])[-1]}-{c.get('level', c.get('value'))}" for c in checks),
                   category=lead.category, title=title + _join_and(items), detail=detail, progress=1.0, eta_s=0.0,
                   action_now=True, check={"kind": "all", "checks": checks}, extra=ex)
     out = [g for g in goals if g not in parts]
@@ -5987,11 +6081,17 @@ def group_mine(goals: list[Goal]) -> list[Goal]:
     return _merge_buys(goals, parts, "minebuy", "Mine: buy ", "the Mine (MINE tab, Mine tree, Treasure Room)", nm_)
 
 
+NOW_N_RE = re.compile(r" \(\+\d+ now\)")       # "→ lvl 20 (+3 now)": levels of a Sawmill goal you can buy today
+
+
 def group_sawmill(goals: list[Goal]) -> list[Goal]:
     """One step for every buy-now Sawmill upgrade in the Nest workshop (Forest Management, Timber Recovery, tools,
     Workbench, Precision Cutting …). Riverside buildings and locked/held ones stay separate."""
+    for g in goals:
+        if g.id.startswith("carp:") and not g.action_now:     # a budget pass put it off: nothing to buy now
+            g.title = NOW_N_RE.sub("", g.title)
     parts = [g for g in goals if _free_buy(g) and g.id.startswith("carp:") and g.title.startswith("Sawmill: ")]
-    nm_ = lambda g: re.sub(r", aim for lvl \d+", "", g.title.removeprefix("Sawmill: "))
+    nm_ = lambda g: g.title.removeprefix("Sawmill: ")
     return _merge_buys(goals, parts, "sawbuy", "Sawmill: buy ", "the Sawmill (Nest workshop)", nm_)
 
 
@@ -6619,7 +6719,7 @@ class GoalTracker:
             if is_done(info["check"], ctx):
                 now = time.time()
                 chk = info["check"]
-                title, group = info["title"], gid
+                title, group = NOW_N_RE.sub("", info["title"]), gid
                 if chk.get("kind") in ("lvl_level", "sun_level", "nest_at_least", "nest_boxes"):
                     # level-by-level purchases of one upgrade collapse into a single entry
                     group = gid.rsplit(":", 1)[0]

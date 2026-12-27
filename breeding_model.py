@@ -137,10 +137,11 @@ def candidates(save: dict, fish_db: dict, reserved: dict[str, int] | None = None
     return [x for x in out.values() if x["count"] > 0]
 
 
-def best_pairs(save: dict, fish_db: dict, top: int = 5, reserved: dict[str, int] | None = None) -> list[dict]:
-    """Rank breedable pairs by weighted expected hybrid strength. Parents must have different effect types; the hybrid
+def best_pairs(save: dict, fish_db: dict, top: int | None = 5, reserved: dict[str, int] | None = None,
+               extra: list[dict] | None = None) -> list[dict]:
+    """Rank breedable pairs by weighted expected hybrid strength (extra: candidate rows for fish you'd catch first). Parents must have different effect types; the hybrid
     gives the dominant parent's effect in full and the other's at the rarity share (both count)."""
-    c = candidates(save, fish_db, reserved)
+    c = candidates(save, fish_db, reserved) + (extra or [])
     by: dict[str, list] = {}
     for x in c:
         by.setdefault(beff(x["fish"])["type"], []).append(x)
@@ -247,10 +248,11 @@ def is_parrot_hybrid(h: dict, fish_db: dict) -> bool:
     return any(e in PARROT_COMBAT for e in hybrid_effects(h, fish_db))
 
 
-def parrot_pairs(save: dict, fish_db: dict, power, reserved: dict[str, int] | None = None, per_type: int = 4) -> list[dict]:
-    """Rank breedable pairs by expected boss-push power. power(mults: dict effect->mult) -> beatable boss health.
+def parrot_pairs(save: dict, fish_db: dict, power, reserved: dict[str, int] | None = None, per_type: int = 4,
+                 extra: list[dict] | None = None) -> list[dict]:
+    """Rank breedable pairs by expected boss-push power (extra: candidate rows for fish you'd catch first). power(mults: dict effect->mult) -> beatable boss health.
     Expectation over the rarity roll and the 50/50 dominant parent; 'legendary' = best case after FUSING."""
-    c = [x for x in candidates(save, fish_db, reserved) if beff(x["fish"])["type"] in PARROT_COMBAT]
+    c = [x for x in candidates(save, fish_db, reserved) + (extra or []) if beff(x["fish"])["type"] in PARROT_COMBAT]
     by: dict[str, list] = {}
     for x in c:
         by.setdefault(beff(x["fish"])["type"], []).append(x)

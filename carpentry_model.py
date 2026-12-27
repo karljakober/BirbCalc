@@ -468,37 +468,78 @@ def plank_reserve(c: "Carpentry") -> tuple[float, list[dict]]:
     return miss / planks_per_wood(c), items
 
 
-def wood_plan(c: "Carpentry", wood_per_h: float) -> dict:
-    """Plan Forest Management and Timber Recovery together (both are paid in wood). Before the Sawmill workshop both
-    must reach 5 and 600 wood is held back for the workshop itself. After that, a level is worth it while it costs at
-    most WOOD_HOURS of wood income, after the wood for Reinforced Rows/Beds planks (plank_reserve). Returns key -> {"now": level reachable with today's wood, "target": level to aim
-    for, "cost": wood for the 'now' levels, "target_cost": wood still needed to reach the target}."""
-    cur = {k: int(_n(c.up.get(k))) for k in ("forestry", "timber")}
-    cap = WOOD_HOURS * wood_per_h if wood_per_h > 0 else 0.0
+def saw_gain(level: int) -> float:
+    """Extra planks per wood from the next Precision Cutting level (+0.1 on 1 + 0.1 x level, so it shrinks)."""
+    return 0.1 / (1 + 0.1 * level)
+
+
+def tools_open(c: "Carpentry") -> int:
+    """Highest tool tier today's Sawmill skill and Workbench allow (tiers open in order)."""
+    t = c.tools
+    while c.workshop and t < len(TOOLS) and c.skill >= TOOLS[t][0] and c.workbench >= TOOLS[t][1]:
+        t += 1
+    return t
+
+
+def sawmill_plan(c: "Carpentry", wood_per_h: float, twigs_per_h: float = 0.0) -> dict:
+    """Final level and levels affordable today for Forest Management, Timber Recovery, Precision Cutting and the tools,
+    planned from one pool of wood, twigs and planks so the "now" levels always fit together.
+    Targets: a Forest Management / Timber Recovery level is worth it while it costs at most WOOD_HOURS of wood income
+    (both go to 5 before the Sawmill workshop); a Precision Cutting level while its wood and twigs each cost at most
+    WOOD_HOURS of income, scaled down once it adds less than Forest Management's 8%; tools go to the highest open tier.
+    Claims on the pool: an open Workbench, then tools, then the cheapest wood level, after the wood held back for the
+    workshop (600) or for Reinforced Rows/Beds planks (plank_reserve). Returns key -> {"from", "now", "target",
+    "cost": of the 'now' levels, "next": of the first level, "rest": from 'now' to the target, "left": pool after the plan}."""
     need5 = not c.workshop
+    cap = WOOD_HOURS * max(0.0, wood_per_h)
+    twig_cap = WOOD_HOURS * max(0.0, twigs_per_h)
+    cur = {k: int(_n(c.up.get(k))) for k in ("forestry", "timber")}
+    if c.workshop and (_n(c.up.get("saw")) or c.workbench >= 2):
+        cur["saw"] = int(_n(c.up.get("saw")))
     target = {}
-    for k, L in cur.items():
-        t = L
-        while t < 999 and (level_cost(k, t)["wood"] <= cap or (need5 and t < 5)):
+    for k, t in cur.items():
+        while t < 999:
+            cst = level_cost(k, t)
+            share = min(1.0, saw_gain(t) / 0.08) if k == "saw" else 1.0
+            if not ((cst["wood"] <= cap * share and cst["twigs"] <= twig_cap * share) or (need5 and t < 5)):
+                break
             t += 1
         target[k] = t
-    budget = c.res.get("wood", 0) - (WORKSHOP_COST["wood"] if need5 else plank_reserve(c)[0])
-    lv, spent = dict(cur), {k: 0.0 for k in cur}
+    if tools_open(c) > c.tools:
+        cur["tools"], target["tools"] = c.tools, tools_open(c)
+
+    def cost_of(k, l):
+        return dict(zip(("twigs", "wood", "plank"), TOOLS[l][2:])) if k == "tools" else level_cost(k, l)
+
+    def total(k, a, b):
+        cs = [cost_of(k, l) for l in range(a, b)]
+        return {r: sum(x[r] for x in cs) for r in ("twigs", "wood", "plank")}
+
+    left = {r: c.res.get(r, 0) for r in ("twigs", "wood", "plank")}
+    fits = lambda cst: all(v <= left[r] for r, v in cst.items() if v)
+
+    def pay(cst):
+        for r, v in cst.items():
+            left[r] -= v
+
+    lv = dict(cur)
+    if c.workshop and c.workbench <= len(BENCH) and c.skill >= BENCH[c.workbench - 1][0] and fits(BENCH[c.workbench - 1][1]):
+        pay(BENCH[c.workbench - 1][1])
+    while "tools" in lv and lv["tools"] < target["tools"] and fits(cost_of("tools", lv["tools"])):
+        pay(cost_of("tools", lv["tools"]))
+        lv["tools"] += 1
+    left["wood"] -= WORKSHOP_COST["wood"] if need5 else plank_reserve(c)[0]
     while True:
-        opts = [(k, level_cost(k, lv[k])["wood"]) for k in lv if lv[k] < target[k]]
+        opts = [(k, cost_of(k, lv[k])) for k in lv if k != "tools" and lv[k] < target[k]]
         if need5:   # workshop prerequisites first
-            pre = [o for o in opts if lv[o[0]] < 5]
-            opts = pre or opts
+            opts = [o for o in opts if lv[o[0]] < 5] or opts
+        opts = [o for o in opts if o[1]["twigs"] <= left["twigs"]]
         if not opts:
             break
-        k, cst = min(opts, key=lambda o: o[1])
-        if cst > budget:
+        k, cst = min(opts, key=lambda o: o[1]["wood"])
+        if not fits(cst):
             break
-        budget -= cst
-        spent[k] += cst
+        pay(cst)
         lv[k] += 1
-    out = {}
-    for k in cur:
-        rest = sum(level_cost(k, l)["wood"] for l in range(lv[k], target[k]))
-        out[k] = {"now": lv[k], "target": target[k], "cost": spent[k], "target_cost": rest, "from": cur[k]}
-    return out
+    return {k: {"from": cur[k], "now": lv[k], "target": target[k], "cost": total(k, cur[k], lv[k]),
+                "next": total(k, cur[k], cur[k] + 1), "rest": total(k, lv[k], target[k]), "left": dict(left)} for k in cur}
