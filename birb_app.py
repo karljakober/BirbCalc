@@ -22,6 +22,7 @@ from pathlib import Path
 from urllib.parse import parse_qs, urlparse
 
 import birb_goals as bg
+import aquarium_missing as am
 import artifact_opt as ao
 import expedition_model as em
 import seagull_model as sgm
@@ -142,6 +143,7 @@ class AppState:
                            "eliteRespawnS": em.respawn_seconds(save, em.ELITE_RESPAWN_S),
                            "farm": {str(k): v for k, v in em.farm_rates(save).items()}},
             "seagulls": sgm.plan(save, goals),
+            "aquarium": am.missing(save) if save.get("aquarium") else None,
             "goals": bg.goals_json(goals),
             "pinned": self.tracker.state["pinned"], "dismissed": self.tracker.state["dismissed"],
             "completed": self.tracker.state["completed"][:30], "newlyCompleted": newly,

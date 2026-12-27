@@ -469,20 +469,24 @@ def manual_floor(fish_id: str) -> int | None:
 
 def expedition_setup_for(s: "Setup", fish_id: str) -> list[dict]:
     """Manual fishing on a fish's Expedition floor: every owned rod/hook/lure, best per hour first. No bait row: no
-    bait boosts Expedition catches (Shiny Expedition Bait only raises the shiny chance)."""
+    bait boosts Expedition catches (Shiny Expedition Bait only raises the shiny chance). Memoized; copies returned."""
+    return [dict(x) for x in _memo(("exp_best", s.fp(), fish_id), lambda: _expedition_setup_for(s, fish_id))]
+
+
+def _expedition_setup_for(s: "Setup", fish_id: str) -> list[dict]:
     fl = int((FISH.get(fish_id) or {}).get("expeditionFloor") or 0)
     if not fl:
         return []
     rods, _, hooks, lures = gear_options(s)
     prog, res = progression_fish(s), []
+    per_hour = {(h, l): cycle_seconds(s, hook_id=h, lure_id=l)["fish_per_hour"] for h in hooks for l in lures}
     for r in rods:
         for h in hooks:
             for l in lures:
                 p = next((x["p"] for x in expedition_catch_table(s, fl, r, h, l, prog) if x["fish"]["id"] == fish_id), 0)
                 if p > 0:
-                    t = cycle_seconds(s, hook_id=h, lure_id=l)
                     res.append({"rod": r, "bait": None, "hook": h, "lure": l, "p": p, "floor": fl,
-                                "per_hour": p * t["fish_per_hour"]})
+                                "per_hour": p * per_hour[h, l]})
     cur_tier = ROD[s.rod_id]["tier"] if s.rod_id in ROD else None
 
     def keep(x):

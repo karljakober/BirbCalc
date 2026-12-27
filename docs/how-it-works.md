@@ -413,6 +413,12 @@ In the game's `getPopcornCollectionMultiplier`, Sandstorm Harvest (`d_desert_pop
 - **Fusion:** common artifacts are never suggested for fusion. Their aura goes to gear levels (10/100/500/1,000) or 50:1 conversion to uncommon aura. Higher-rarity fusion is random and unmodelled, so it only shows as an optional low-priority idea, never in "Do now".
 - **Infusion:** only suggested for epic or better artifacts. Infusing common, uncommon or rare artifacts isn't worth the aura compared with gear.
 
+### Fish left to donate (`aquarium_missing.py`, "🐟 Aquarium" section)
+- **What it lists:** every species not in your Aquarium, grouped by where it bites (Bridge, Nest River, each Expedition floor, Mine Pond), quickest place first. Species already in your bag that the game lets you donate are listed on top.
+- **Gear:** only what you own. Expedition floors and the Mine Pond get one rod, hook and lure per place: the setup expected to collect everything missing there soonest. The Bridge and Nest River get one setup per bait. No bait changes what bites on Expedition floors or in the Mine.
+- **Times:** your own fishing for 90% odds of that fish, assuming Hook Memory is set to it when you own it and it at least halves the time. Over 100 hours is called a long shot. Copies the game holds back for unlocks are counted in.
+- **Mine Pond:** the game treats it as Expedition floor 10001. It only needs the Mine entrance on Floor 1 open.
+
 ### Aquarium donations: shinies and Expedition fish
 - Any species can be housed, including Expedition fish (`exp_f*`), so the donate goal counts them. "Catch missing species" still covers only bridge-pool fish.
 - Shinies (game donate preview with `shiny=true`): one shiny per species can be donated, even if the normal one is already housed. It gives 2× rarity points (minus what the normal copy already gave), raises the shiny-chance bonus and also houses the species. If you hold both copies of a new species, only the shiny is suggested.

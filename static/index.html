@@ -76,6 +76,12 @@
   .again { font-size:11.5px; color:var(--mute); white-space:nowrap; }
   .astage { font-size:12px; margin-top:4px; } .astage td { padding:1px 6px 1px 0; vertical-align:top; } .astage td:first-child { color:var(--mute); white-space:nowrap; }
   .gull .tg { font-size:11.5px; color:var(--mute); margin-top:4px; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
+  .aqp { border-top:1px solid var(--line); margin-top:8px; padding-top:4px; } .aqp > summary { color:var(--text); font-size:13px; font-weight:600; margin:0; }
+  .aqp small.how { display:block; color:var(--mute); font-size:11.5px; margin:2px 0 4px; }
+  .aqg { display:flex; flex-wrap:wrap; gap:4px; margin:6px 0 3px; } .aqg .slot { font-size:12px; }
+  .aqf { display:flex; justify-content:space-between; gap:8px; padding:2px 0; border-top:1px dashed var(--line); font-size:12.5px; }
+  .aqf .r { color:var(--mute); white-space:nowrap; cursor:help; }
+  .chip.r-mythic { color:#ec7063; }
   section.slim { padding:8px 14px; } section.slim h2 { margin:0; }
   section.slim h2 .sub { text-transform:none; letter-spacing:0; font-weight:400; }
   .stats { display:grid; grid-template-columns:1fr 1fr; column-gap:14px; }
@@ -115,6 +121,7 @@
   </div>
   <div>
     <section id="sec-gulls" hidden><h2>🐦 Seagulls — what each should hold <span class="info" id="gulls-info">i</span></h2><div id="gulls"></div></section>
+    <section id="sec-aq" class="slim" hidden><details id="aq-wrap"><summary style="margin:0">🐟 Aquarium: <span id="aq-sum"></span> <span class="info" id="aq-info">i</span></summary><div id="aq"></div></details></section>
     <section id="sec-arts" hidden><h2>🦜 Parrot artifacts <span class="info" id="arts-info">i</span></h2><div id="arts"></div></section>
     <section id="sec-exp" hidden><h2>⚔️ Expedition bosses <span class="info" id="bosses-info">i</span></h2><div id="bosses"></div></section>
     <section><h2>📊 Status <span class="info" data-tip="ETAs use your measured income over the last hour; they get better the longer the app runs while you play.">i</span></h2><div id="stats"></div></section>
@@ -253,7 +260,7 @@ function render() {
 
   renderBosses();
   renderGulls();
-  renderArts();
+  renderArts(); renderAquarium();
 
   const st = s.stats;
   const rows = [
@@ -422,6 +429,25 @@ function renderArts() {
 }
 
 function mmss(sec) { sec = Math.max(0, Math.round(sec)); return `${Math.floor(sec / 60)}:${String(sec % 60).padStart(2, "0")}`; }
+function renderAquarium() {
+  const A = state && state.aquarium;
+  $("sec-aq").hidden = !A;
+  if (!A) return;
+  const left = A.total - A.donated;
+  $("aq-sum").textContent = left ? `${left} fish left to donate (${A.donated}/${A.total})` : `all ${A.total} species donated 🎉`;
+  $("aq-info").dataset.tip = "Species you haven't donated yet, by where they bite, with the owned gear that collects them soonest there. "
+    + "Blue = not what you have equipped.\nTimes are your own fishing for 90% odds of that fish. When Hook Memory is worth it, the time assumes it's set to that fish (one at a time).";
+  const shut = new Set([...$("aq").querySelectorAll("details:not([open])")].map(d => d.dataset.place));     // survive the refresh
+  const fish = (f) => `<div class="aqf"><span><span class="chip r-${f.rarity}" ${f.note ? `data-tip="${esc(f.note)}"` : ""}>${esc(f.name)}${f.note ? " *" : ""}</span> <small style="color:var(--mute)">${f.rarity}</small></span>`
+    + (f.blocked ? `<span class="r" data-tip="${esc(f.blocked)}">🔒 not yet</span>`
+      : `<span class="r" data-tip="${esc(`1 in ${f.oneIn < 10 ? f.oneIn.toFixed(1) : fmt(f.oneIn)} catches\n${f.tip}${f.alone ? `\nFaster if you only want this one: ${f.alone}` : ""}${f.note ? "\n" + f.note : ""}`)}">${f.longShot ? "long shot, " : ""}~${esc(f.time)}</span>`) + `</div>`;
+  $("aq").innerHTML = (A.donate.length ? `<div class="aqp"><b style="color:var(--now)">In your bag, donate now:</b> ${A.donate.map(esc).join(", ")}</div>` : "")
+    + A.places.map(p => `<details class="aqp" data-place="${esc(p.name)}" ${shut.has(p.name) ? "" : "open"}><summary>${esc(p.name)} (${p.count})</summary>
+      <small class="how">${p.gate ? `<b>First: ${esc(p.gate)}.</b> ` : ""}${esc(p.how)}.</small>`
+      + p.setups.map(g => (g.gear.length ? `<div class="aqg">${g.gear.map(x => `<div class="slot ${x.change ? "chg" : ""}" data-tip="${esc(x.change ? "Equip this" : "Already equipped (or just as good)")}"><small>${x.slot}</small>${esc(x.name)}</div>`).join("")}</div>` : "")
+        + g.fish.map(fish).join("")).join("") + `</details>`).join("");
+}
+
 function renderBosses() {
   const s = state; if (!s || !s.expedition) return;
   const ex = s.expedition, now = Date.now();
