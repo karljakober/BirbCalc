@@ -8,7 +8,7 @@ Objectives, all scored with the hit-by-hit fight simulator in artifact_sim.py (y
   boss    - toughest single boss the set beats.
   packs   - toughest enemies it clears as 3 groups of 4.
   singles - toughest enemies it clears as 4 lone enemies, one after another.
-  farm    - SP per minute on your farm band (3 groups of 4), while surviving it.
+  farm    - SP per minute (3 groups of 4) at the best spot that set survives, up to your highest floor.
 Search: every possible set when there are few (your own artifacts), otherwise a beam search with a quick score, a full
 re-score of the best ones and single-swap polish. Checked against a full search on a live save.
 """
@@ -95,16 +95,33 @@ class Optimizer:
         self.access = max(seen) if seen else 0
         self.current = pm.equipped_items(par, self.arts)
         self.ex = sim.extras(save)
-        self.farm_band = self._farm_band()
+        self.bands = sorted(((fl, b, pm.band_health(fl, b)) for fl in range(1, self.floor + 1) for b in range(5)),
+                            key=lambda x: x[2], reverse=True)
+        self.farm_band = self.farm(self.current, self.floor)[1]
         inf = [i for _, i in self.current]
         self.ideal_inf = round(sum(inf) / len(inf)) if inf else 0      # compare "ideal" sets at your usual infusion
 
-    def _farm_band(self) -> tuple[int, int, float]:
-        """Deepest (floor, band, health) where the equipped set survives 3 groups of 4."""
-        f = self.fighter(self.current, self.floor)
-        bands = sorted(((fl, b, pm.band_health(fl, b)) for fl in range(1, self.floor + 1) for b in range(5)),
-                       key=lambda x: x[2], reverse=True)
-        return next((x for x in bands if sim.clear_time(f, x[2], "packs") < math.inf), bands[-1])
+    def farm(self, items: list, floor: int) -> tuple[float, tuple[int, int]]:
+        """(SP per minute, (floor, band)) at the best spot for this set: deeper pays more, but the set has to survive there,
+        and slow kills can make a shallower spot better. Depth Chronicle counts the floor you're on, not your highest."""
+        best, spot, fastest, on, f = 0.0, (1, 0), None, None, None
+        mult = pm.artifact_set_bonus(items, floor)["sp_mult"]
+        for fl, b, h in self.bands:
+            if fl > floor:
+                continue
+            if fl != on:
+                f, on = self.fighter(items, fl), fl
+            pay = 60 * mult * pm.sp_per_kill_raw(h)
+            gap = sim.PACK_GAP / (sim.SPEED * f.move)              # flight to the next groups
+            if best:                                               # could even one-hit kills here beat the best so far?
+                if fastest is None:
+                    fastest = sim.clear_time(f, f.d * 1e-6, "packs")
+                if pay / (fastest + gap) <= best:
+                    break
+            t = sim.clear_time(f, h, "packs")
+            if pay / (t + gap) > best:
+                best, spot = pay / (t + gap), (fl, b)
+        return best, spot
 
     # ---- scoring
     def fighter(self, items: list, floor: int, boss: bool = False) -> "sim.Fighter":
@@ -113,11 +130,9 @@ class Optimizer:
     def score(self, items: list, objective: str, floor: int, quick: bool = False,
               guess: float | None = None) -> float:
         """quick: one enemy attack rate and a coarse limit, good enough to rank candidates."""
-        f = self.fighter(items, floor, objective == "boss")
         if objective == "farm":
-            t = sim.clear_time(f, self.farm_band[2], "packs")
-            gap = sim.PACK_GAP / (sim.SPEED * f.move)                  # flight to the next groups
-            return 60 / (t + gap) * pm.artifact_set_bonus(items, floor)["sp_mult"]
+            return self.farm(items, floor)[0]
+        f = self.fighter(items, floor, objective == "boss")
         if quick:
             return sim.toughest(f, objective, guess, .01)
         return sim.power(f, objective, guess)
@@ -229,6 +244,8 @@ class Optimizer:
         for (i, job), (sc, items, alt) in zip(jobs, _run(self, [j for _, j in jobs], workers)):
             row, obj, owned = rows[i], job[0], job[4]
             gain = sc / cur[obj] - 1 if cur[obj] > 0 and items else None
+            if obj == "farm" and items:
+                row["farmOwnedSpot" if owned else "farmSpot"] = self.farm(items, row["floor"])[1]
             if owned:
                 row[obj + "Owned"], row[obj + "OwnedGain"] = _names(items), gain
                 if alt:
