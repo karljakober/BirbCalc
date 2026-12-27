@@ -158,6 +158,7 @@ class Setup:
 
     def __setattr__(self, k, v) -> None:     # reassigning a field (the CLI sets timing_fish) drops the fingerprint
         self.__dict__.pop("_fp", None)
+        self.__dict__.pop("_tk", None)
         object.__setattr__(self, k, v)
 
     def fp(self) -> tuple:
@@ -188,6 +189,27 @@ def _memo(key, fn):
             _MEMO.clear()
         hit = _MEMO[key] = fn()
     return hit
+
+
+_TABLES: dict = {}   # catch tables keyed only by what changes them, so they survive new saves (inventory, buffs, ...)
+
+
+def _table(key, fn):
+    hit = _TABLES.get(key)
+    if hit is None:
+        if len(_TABLES) > 30000:
+            _TABLES.clear()
+        hit = _TABLES[key] = fn()
+    return hit
+
+
+def _table_key(s: "Setup", lure_id: str | None, prog) -> tuple:
+    """The parts of a Setup a catch table depends on besides the gear: the lure's fish list, Rod Chance and luck."""
+    ks = s.__dict__.get("_tk")
+    if ks is None:
+        ks = s.__dict__["_tk"] = {"lure_advanced": frozenset(s.discovered), "lure_pro": frozenset(s.housed_flag),
+                                  "prec": "d_rod_chance" in s.upgrades}
+    return (frozenset(prog) if lure_id == "lure_basic" else ks.get(lure_id), ks["prec"], s.contract_luck_bonus)
 
 
 # ================================================================== aquarium
@@ -608,8 +630,20 @@ def catch_table(s: Setup, rod_id: str | None = None, bait_id: str | None = "__ke
                 _prog: set[str] | None = None, loc: str = BRIDGE) -> list[dict]:
     """Rows are shared between callers (memoized): read them, don't modify them."""
     prog = progression_fish(s) if _prog is None else _prog
-    return _memo(("catch", s.fp(), rod_id, bait_id, hook_id, lure_id, loc, frozenset(prog) if prog is not progression_fish(s) else None),
-                 lambda: _catch_table(s, rod_id, bait_id, hook_id, lure_id, prog, loc))
+    rod_id = rod_id or s.rod_id
+    bait_id = s.bait_id if bait_id == "__keep" else bait_id
+    hook_id = s.hook_id if hook_id == "__keep" else hook_id
+    lure_id = s.lure_id if lure_id == "__keep" else lure_id
+    return _table(("catch", rod_id, bait_id, hook_id, lure_id, loc, _table_key(s, lure_id, prog)),
+                  lambda: _catch_table(s, rod_id, bait_id, hook_id, lure_id, prog, loc))
+
+
+def _pool(loc: str, tier: int, bt: str | None) -> list[dict]:
+    """Fish that can bite at loc with a rod of this tier and a bait for type bt (all of them if none has that type)."""
+    def build():
+        pool = [f for f in LOC_POOL[loc] if (f.get("minTier") or 0) <= tier + 1]
+        return ([f for f in pool if f.get("type") == bt] or pool) if bt else pool
+    return _table(("pool", loc, tier, bt), build)
 
 
 def _catch_table(s: Setup, rod_id, bait_id, hook_id, lure_id, _prog, loc) -> list[dict]:
@@ -617,10 +651,7 @@ def _catch_table(s: Setup, rod_id, bait_id, hook_id, lure_id, _prog, loc) -> lis
     bait_id = s.bait_id if bait_id == "__keep" else bait_id
     hook_id = s.hook_id if hook_id == "__keep" else hook_id
     lure_id = s.lure_id if lure_id == "__keep" else lure_id
-    pool = [f for f in LOC_POOL[loc] if (f.get("minTier") or 0) <= rod["tier"] + 1]
-    bt = bait_type(bait_id)
-    if bt:
-        pool = [f for f in pool if f.get("type") == bt] or pool
+    pool = _pool(loc, rod["tier"], bait_type(bait_id))
     prog = progression_fish(s) if _prog is None else _prog
     prec = 1.15 if "d_rod_chance" in s.upgrades else 1.0
     hp = HOOK_PROFILE.get(hook_id or "", {})
@@ -652,8 +683,11 @@ RARITY_MIN_TIER = {"common": 0, "uncommon": 2, "rare": 4, "epic": 6, "legendary"
 def expedition_catch_table(s: Setup, floor: int, rod_id: str | None = None, hook_id: str | None = "__keep",
                            lure_id: str | None = "__keep", _prog: set[str] | None = None) -> list[dict]:
     prog = progression_fish(s) if _prog is None else _prog
-    return _memo(("exp", s.fp(), floor, rod_id, hook_id, lure_id, frozenset(prog) if prog is not progression_fish(s) else None),
-                 lambda: _expedition_catch_table(s, floor, rod_id, hook_id, lure_id, prog))
+    rod_id = rod_id or s.rod_id
+    hook_id = s.hook_id if hook_id == "__keep" else hook_id
+    lure_id = s.lure_id if lure_id == "__keep" else lure_id
+    return _table(("exp", floor, rod_id, hook_id, lure_id, _table_key(s, lure_id, prog)),
+                  lambda: _expedition_catch_table(s, floor, rod_id, hook_id, lure_id, prog))
 
 
 def _expedition_catch_table(s: Setup, floor: int, rod_id: str | None = None, hook_id: str | None = "__keep",
@@ -744,18 +778,19 @@ def best_setup_for(s: Setup, fish_id: str) -> list[dict]:
 
 def _best_setup_for(s: Setup, fish_id: str) -> list[dict]:
     rods, baits, hooks, lures = gear_options(s)
-    fp, prog = s.fp(), progression_fish(s)
-    res = []
+    prog, res = progression_fish(s), []
     f0 = FISH.get(fish_id) or {}
     for loc in locations(s):
         if not fish_at(f0, loc):
             continue
         for r in rods:
             for b in baits:
+                if not any(f["id"] == fish_id for f in _pool(loc, ROD[r]["tier"], bait_type(b))):
+                    continue        # it can't bite with this rod and bait: no need to build the tables
                 for h in hooks:
                     for l in lures:
-                        tab = _memo(("ptab", fp, r, b, h, l, loc),     # fish id -> chance, shared across targets
-                                    lambda: {x["fish"]["id"]: x["p"] for x in catch_table(s, r, b, h, l, prog, loc)})
+                        tab = _table(("ptab", r, b, h, l, loc, _table_key(s, l, prog)),   # fish id -> chance, shared across targets
+                                     lambda: {x["fish"]["id"]: x["p"] for x in catch_table(s, r, b, h, l, prog, loc)})
                         p = tab.get(fish_id, 0)
                         if p > 0:
                             t = cycle_seconds(s, hook_id=h, lure_id=l, bait_id=b)
@@ -795,9 +830,13 @@ def expected_time_to_collect_all(rates: list[float]) -> float:
     t_end = 12 / rmin  # P(missing) < ~6e-6 per fish beyond this
     n = 600
     tot, prev_t, prev_v = 0.0, 0.0, 1.0
+    neg, exp = [-r for r in rates], math.exp
     for i in range(1, n + 1):
         t = t_end * (i / n) ** 2  # denser near 0
-        v = 1 - math.prod(1 - math.exp(-r * t) for r in rates)
+        p = 1.0
+        for r in neg:
+            p *= 1 - exp(r * t)
+        v = 1 - p
         tot += (v + prev_v) / 2 * (t - prev_t)
         prev_t, prev_v = t, v
     return tot
@@ -821,7 +860,9 @@ def aquarium_plan(s: Setup, include_locked_lures: bool = True) -> dict:
     for loc in locations(s):     # one group per (location, bait): the Nest River's own fish never show up on the Bridge
         for b in baits:
             bt = bait_type(b)
-            best = None
+            if not any(fish_at(f, loc) and (not bt or f.get("type") == bt) for f in missing):
+                continue                # nothing you still need bites here with this bait
+            cands = []
             for r in rods:
                 for h in hooks:
                     for l in lures:
@@ -834,14 +875,21 @@ def aquarium_plan(s: Setup, include_locked_lures: bool = True) -> dict:
                         cyc = cycle_seconds(s, hook_id=h, lure_id=l, bait_id=b)
                         fph = cyc["fish_per_hour"]
                         rates = [x["p"] * fph for x in tgt]
-                        e_all = expected_time_to_collect_all(rates)
-                        cand = {"bait": b, "rod": r, "hook": h, "lure": l, "targets": tgt, "hit_rate": sum(rates),
-                                "hours_all": e_all, "fish_per_hour": fph, "loc": loc,
-                                "bait_cost_per_hour": (ITEM[b]["cost"][0]["count"] * cyc["casts_per_hour"]) if b else 0,
-                                "locked_lure": l not in (s.unlocked_lures or [])}
-                        key = (cand["hours_all"], -cand["hit_rate"])
-                        if best is None or key < (best["hours_all"], -best["hit_rate"]):
-                            best = cand
+                        cands.append((1 / min(rates), len(cands), rates,
+                                      {"bait": b, "rod": r, "hook": h, "lure": l, "targets": tgt, "hit_rate": sum(rates),
+                                       "hours_all": math.inf, "fish_per_hour": fph, "loc": loc,
+                                       "bait_cost_per_hour": (ITEM[b]["cost"][0]["count"] * cyc["casts_per_hour"]) if b else 0,
+                                       "locked_lure": l not in (s.unlocked_lures or [])}))
+            # collecting them all takes at least as long as the slowest fish (1 / its rate): check setups in that order
+            # and stop once the bound (with 1% slack for the numeric integral) is worse than the best. Ties: first setup.
+            best = best_key = None
+            for bound, i, rates, cand in sorted(cands, key=lambda x: x[:2]):
+                if best is not None and bound * 0.99 > best["hours_all"]:
+                    break
+                cand["hours_all"] = expected_time_to_collect_all(rates)
+                key = (cand["hours_all"], -cand["hit_rate"], i)
+                if best is None or key < best_key:
+                    best, best_key = cand, key
             if best:
                 groups.append(best)
     # a fish catchable in both places is only a target of the faster group
@@ -1115,21 +1163,29 @@ def best_shiny_setup(s: Setup, save: dict, fish_id: str, n: int = 1) -> dict | N
     sb = SHINY_BAIT_BY_TYPE.get(f.get("type"))
     sb_ok = sb is not None and (sb.get("evolutionRequired") or 0) <= s.evolution
     aq = aquarium_shiny_mult(s, save)
-    cands = []
+    # at the same catches per hour the higher shiny hazard always wins, so only the best row per (speed, shiny bait)
+    # needs the slow catches_for_shinies solve
+    tops, bases = {}, {}
     for r in rows:
         fph = r["per_hour"] / r["p"]                       # all catches per hour with this setup
         opts = [r["bait"]]
         if sb_ok and r["bait"] and (ITEM.get(r["bait"]) or {}).get("effect", {}).get("targetType") == f.get("type"):
             opts.append(sb["id"])                          # shiny bait filters exactly like the type bait
         for b in opts:
-            a, post = shiny_base(s, save, fish_id, b, r["lure"], aq)
-            c = catches_for_shinies(save, n, r["p"], a, post)
-            if c == math.inf:
-                continue
-            price = ITEM[b]["cost"][0]["count"] if b and ITEM.get(b, {}).get("cost") else 0
-            cands.append({**r, "bait": b, "hours": c / fph, "catches": c, "bait_cost": price * c,
-                          "chance_now": shiny_chance(s, save, fish_id, b, r["lure"]),
-                          "shiny_bait": bool(sb) and b == sb["id"]})
+            if (b, r["lure"]) not in bases:
+                bases[b, r["lure"]] = shiny_base(s, save, fish_id, b, r["lure"], aq)
+            a, post = bases[b, r["lure"]]
+            k, h = (fph, bool(sb) and b == sb["id"]), r["p"] * a * post
+            if k not in tops or h > tops[k][0]:
+                tops[k] = (h, r, b, a, post)
+    cands = []
+    for (fph, is_sb), (_, r, b, a, post) in tops.items():
+        c = catches_for_shinies(save, n, r["p"], a, post)
+        if c == math.inf:
+            continue
+        price = ITEM[b]["cost"][0]["count"] if b and ITEM.get(b, {}).get("cost") else 0
+        cands.append({**r, "bait": b, "hours": c / fph, "catches": c, "bait_cost": price * c,
+                      "chance_now": shiny_chance(s, save, fish_id, b, r["lure"]), "shiny_bait": is_sb})
     if not cands:
         return None
     best = min(cands, key=lambda x: x["hours"])

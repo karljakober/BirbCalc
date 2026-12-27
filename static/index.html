@@ -299,17 +299,18 @@ function setMode(m) { mode = m; localStorage.setItem("mode", m); if (state) rend
 function setHours(v) { afkHours = Math.max(1, Math.min(16, +v || 7)); localStorage.setItem("afkHours", afkHours); load(true); }
 async function act(kind, id) {
   await fetch(`/api/${kind}?id=${encodeURIComponent(id)}`, { method: "POST" });
-  load(true);
+  load(false, true);
 }
-let loading = false;
-async function load(force = false) {
-  if (loading && !force) return;   // a refresh can take a few seconds: don't stack polls
+let loading = false, artTimer = 0;
+async function load(force = false, now = force) {
+  if (loading && !now) return;   // a refresh can take a few seconds: don't stack polls
   loading = true;
   try {
     const r = await fetch(`/api/state?afk=${afkHours}` + (force ? "&force=1" : ""));
     const j = await r.json();
     if (j.error && !j.goals) throw new Error(j.error);
     state = j; render();
+    if (j.artifactsPending) { clearTimeout(artTimer); artTimer = setTimeout(load, 2000); }   // still being worked out
   } catch (e) {
     $("status").innerHTML = `<span class="err">server unreachable: ${esc(e.message)}</span>`;
   } finally {

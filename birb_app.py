@@ -48,6 +48,37 @@ class AppState:
         self.last_error: str | None = None
         self.recent_done: list[dict] = []
         self.afk_hours = 7.0
+        self.last_artifacts: dict | None = None
+        self.art_job: object | None = None
+        self.art_lock = threading.Lock()
+
+    def _artifacts(self, save: dict) -> None:
+        """Artifact plan for self.cache. It takes a second or two, so a new one is worked out in the background while
+        the page shows the previous one (artifactsPending tells the page to ask again soon)."""
+        done = ao.cached(save)
+        self.cache["artifacts"] = done or self.last_artifacts
+        self.cache["artifactsPending"] = done is None
+        if done is not None:
+            self.last_artifacts = done
+        else:
+            self.art_job = job = object()       # a newer save's job supersedes this one
+            threading.Thread(target=self._artifact_job, args=(save, job), daemon=True).start()
+
+    def _artifact_job(self, save: dict, job: object) -> None:
+        with self.art_lock:                     # one at a time
+            if job is not self.art_job:
+                return
+            res = _artifact_plan(save)
+        with self.lock:
+            self.last_artifacts = res
+            if job is self.art_job and self.cache is not None:
+                self.cache = {**self.cache, "artifacts": res, "artifactsPending": False}
+
+    def toggle(self, key: str, gid: str) -> None:
+        """Pin / dismiss: the goals themselves don't change, so patch the cached result instead of recomputing it."""
+        self.tracker.toggle(key, gid)
+        if self.cache is not None:
+            self.cache = {**self.cache, key: list(self.tracker.state[key])}
 
     def snapshot(self, force: bool = False) -> dict:
         # a refresh takes a few seconds: if one is already running, answer with the last result instead of queueing
@@ -76,7 +107,7 @@ class AppState:
             else:
                 self.last_error = f"live save unavailable ({e}); showing save.json"
                 save, rev = json.loads((HERE / "save.json").read_text(encoding="utf-8")), None
-        key = (rev, json.dumps(self.tracker.state["pinned"]), json.dumps(self.tracker.state["dismissed"]), self.afk_hours)
+        key = (rev, self.afk_hours)
         if not force and self.cache is not None and key == self.cache_key:
             self.cache["now"] = time.time()
             self.cache["error"] = self.last_error
@@ -104,11 +135,11 @@ class AppState:
                            "eliteRespawnS": em.respawn_seconds(save, em.ELITE_RESPAWN_S),
                            "farm": {str(k): v for k, v in em.farm_rates(save).items()}},
             "seagulls": sgm.plan(save, goals),
-            "artifacts": _artifact_plan(save),
             "goals": bg.goals_json(goals),
             "pinned": self.tracker.state["pinned"], "dismissed": self.tracker.state["dismissed"],
             "completed": self.tracker.state["completed"][:30], "newlyCompleted": newly,
         }
+        self._artifacts(save)
         self.cache_key = key
         return self.cache
 
@@ -158,9 +189,15 @@ class Handler(BaseHTTPRequestHandler):
         if not key or not gid:
             return self._json({"error": "bad request"}, 400)
         with APP.lock:
-            APP.tracker.toggle(key, gid)
-            APP.cache_key = None
+            APP.toggle(key, gid)
         self._json({"ok": True})
+
+
+def _warm_up() -> None:
+    try:
+        APP.snapshot()
+    except Exception:
+        pass    # the page's own request shows the error
 
 
 def main() -> None:
@@ -171,6 +208,7 @@ def main() -> None:
     srv = ThreadingHTTPServer(("127.0.0.1", a.port), Handler)
     url = f"http://127.0.0.1:{a.port}/"
     print(f"BirbCalc app running at {url}  (Ctrl+C to stop)")
+    threading.Thread(target=_warm_up, daemon=True).start()      # first result is on its way before the page asks
     if not a.no_browser:
         threading.Timer(0.5, lambda: webbrowser.open(url)).start()
     try:

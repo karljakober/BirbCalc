@@ -220,13 +220,25 @@ def _names(items: list) -> list[dict]:
 _CACHE: dict = {}
 
 
-def plan(save: dict, p: "pm.Parrot | None" = None) -> dict:
-    """Cached on what affects the answer (inventory, equipped set, gear, skills, rebirbs, floor)."""
+def _key(save: dict) -> str:
+    """What affects the answer: inventory, equipped set, gear, skills, rebirbs, floor."""
     par = save.get("parrot") or {}
-    key = repr((sorted(repr((i.get("name"), i.get("count"), i.get("infusionLevel"))) for i in par.get("artifactInventory") or []),
-                par.get("equippedArtifacts"), par.get("equipmentUpgrades"), par.get("skills"), par.get("skillPoints"),
-                em.parrot_rebirbs(save), em.highest_floor(save), pm.temper_levels(save)))
-    if key not in _CACHE:
+    return repr((sorted(repr((i.get("name"), i.get("count"), i.get("infusionLevel"))) for i in par.get("artifactInventory") or []),
+                 par.get("equippedArtifacts"), par.get("equipmentUpgrades"), par.get("skills"), par.get("skillPoints"),
+                 em.parrot_rebirbs(save), em.highest_floor(save), pm.temper_levels(save)))
+
+
+def cached(save: dict) -> dict | None:
+    """The plan if it's already computed for this save's artifacts and Parrot, else None."""
+    return _CACHE.get(_key(save))
+
+
+def plan(save: dict, p: "pm.Parrot | None" = None) -> dict:
+    """Cached on _key(save)."""
+    key = _key(save)
+    res = _CACHE.get(key)
+    if res is None:
+        res = Optimizer(save, p).plan()
         _CACHE.clear()
-        _CACHE[key] = Optimizer(save, p).plan()
-    return _CACHE[key]
+        _CACHE[key] = res
+    return res

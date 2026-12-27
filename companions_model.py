@@ -286,9 +286,10 @@ def sp_feed_sim(sp: Sparrow, level: int, xp: float, pct: float, seed_income_s: f
                 prestige=None) -> tuple[int, float, float]:
     """Feed for `seconds`: returns (level, xp, seeds spent). Level-by-level, fine for a few hours."""
     L, t, spent = max(0, level), 0.0, 0.0
-    cpx = sp.seed_cost_mult() / sp.xp_per_seed(prestige)
+    xps = sp.xp_per_seed(prestige)
+    cpx, share, income_xp = sp.seed_cost_mult() / xps, pct / 100, seed_income_s * xps
     while t < seconds:
-        rate = sp.feed_xp_rate(L, pct, seed_income_s, prestige)
+        rate = share * min(income_xp, 0.25 * sp_xp_to_next(L))      # feed_xp_rate, constants taken out of the loop
         if rate <= 0:
             break
         need = sp_xp_to_next(L) - xp

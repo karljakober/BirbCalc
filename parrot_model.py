@@ -238,12 +238,27 @@ class Parrot:
         if key in self._cache:
             return self._cache[key]
         pool = self.unspent + extra_sp
-        best = (-1.0, (0, 0, 0))
+        # hot loop (100k+ calls per artifact plan): raw() and max_beatable() inlined with the constant factors taken out,
+        # multiplied in the same order so the results are bit-identical
+        e, art = {**self.equip, **(equip or {})}, self.art
+        d1, d2, d3, d4 = self.eq_mult("beak", e["beak"]), self.m_dmg, 1 + art.get("attackSpeed", 0), art.get("dmg_x", 1)
+        h1, h2, h_add = self.eq_mult("armor", e["armor"]), self.m_hp, art["maxHealthAdd"]
+        r1, r2, r_add = self.eq_mult("aura", e["aura"]), self.m_regen, art["lifeRegenAdd"]
+        r3, r4 = art.get("regen_factor", COMBAT_REGEN), art.get("regen_x", 1)
+        hp0, dmg0, reg0, sqrt = self.hp_sk, self.dmg_sk, self.regen_sk, math.sqrt
+        c = 25 / (1.12 if boss else 1.0)
+        c2, t_max = c / 2, KILL_TIME[boss]
+        top, alloc = -1.0, (0, 0, 0)
         for a in ALLOCS:
-            d, h, r = self.raw(self.hp_sk + a[0] * pool, self.dmg_sk + a[1] * pool, self.regen_sk + a[2] * pool, equip)
-            m = max_beatable(d, h, r, boss)
-            if m > best[0]:
-                best = (m, a)
+            d = (100 + (dmg0 + a[1] * pool)) * d1 * d2 * d3 * d4
+            h = (100 + (hp0 + a[0] * pool) + h_add) * h1 * h2
+            r = ((reg0 + a[2] * pool) + r_add) * r1 * r2 * r3 * r4
+            m, cap = c2 * (r + sqrt(r * r + 4 * h * d / c)), d * t_max
+            if cap < m:
+                m = cap
+            if m > top:
+                top, alloc = m, a
+        best = (top, alloc)
         self._cache[key] = best
         return best
 

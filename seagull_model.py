@@ -81,6 +81,31 @@ def _adjust(rows: list[dict], specialist: bool, doctrine: str, rare_routes: bool
     return {k: v / tot for k, v in out.items()}
 
 
+def _score(rows: list[dict], weights: dict, specialist: bool, doctrine: str, rare_routes: bool, crate: bool) -> float:
+    """sum(weight x chance) over _adjust(...) without building its dict (thousands of setups per refresh): _adjust scales
+    every rare+ fish by one factor and every other fish by another, then normalizes."""
+    pr = pl = wr = wl = 0.0
+    get = weights.get
+    for r in rows:
+        f, p = r["fish"], r["p"]
+        if f["rarity"] in RARE_PLUS:
+            pr += p
+            wr += get(f["id"], 0) * p
+        else:
+            pl += p
+            wl += get(f["id"], 0) * p
+    if specialist:
+        return wr / (pr or 1)
+    _, reroll, penalty = DOCTRINE[doctrine]
+    if rare_routes:
+        reroll = 1 - (1 - reroll) * (1 - 0.15)
+    if crate:
+        reroll = 1.0
+    a = (1 + (1 - pr) * reroll) * (1 - penalty * (1 - pr))
+    b = (1 - reroll * pr) * (1 + penalty * pr)
+    return (a * wr + b * wl) / (a * pr + b * pl or 1)
+
+
 PARROT_FX = {"parrot_life_regen_mult": 1.0, "parrot_hp_mult": 1.0, "parrot_damage_mult": 1.0,
              "parrot_skill_point_mult": 1.0, "parrot_attack_speed_mult": 0.8, "parrot_move_speed_mult": 0.4}
 
@@ -186,16 +211,17 @@ def _plan(save: dict, goals: list | None = None) -> dict:
                             if not rows:
                                 continue
                             for d in (["balanced"] if specialist else ["balanced", "hunter"]):
-                                p = _adjust(rows, specialist, d, rare_routes, crate and fl > 0)
-                                val = sum(weights.get(f, 0) * pv for f, pv in p.items()) / (DOCTRINE[d][0] * rmult)
+                                val = _score(rows, weights, specialist, d, rare_routes, crate and fl > 0) / (DOCTRINE[d][0] * rmult)
                                 val *= keep(route, r, h, l, d)
                                 if best is None or val > best["val"] + 1e-12:
                                     best = {"val": val, "route": route, "rod": r, "bait": b, "hook": h, "lure": l,
-                                            "doctrine": d, "p": p}
+                                            "doctrine": d, "rows": rows, "crate": crate and fl > 0}
         if best is None or best["val"] <= 0:
             best = {"val": 0, "route": "bridge", "rod": cur.get("equippedRodId"), "bait": cur.get("equippedBaitId"),
                     "hook": cur.get("equippedHookId"), "lure": cur.get("equippedLureId"),
                     "doctrine": "balanced" if specialist else "training", "p": {}}
+        else:
+            best["p"] = _adjust(best["rows"], specialist, best["doctrine"], rare_routes, best["crate"])
         hits = sorted(((f, pv) for f, pv in best["p"].items() if f in tg), key=lambda x: -x[1] * tg[x[0]]["weight"])[:6]
         for f, _ in hits[:3]:
             if tg[f]["left"] <= 1:          # a one-off catch: let the next gull chase something else
