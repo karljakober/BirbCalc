@@ -1460,14 +1460,10 @@ def gen_nest(ctx: dict, rates: dict) -> list[Goal]:
     if not n.unlocked or not ctx["save"].get("nest"):
         return []
     out: list[Goal] = []
-    base_active, base_bg = n.active_rate(), n.background_rate()
-    twig_rate = rates.get("twigs") or base_bg * 3600  # measured, else assume Red Panda only (conservative)
+    twig_rate = rates.get("twigs") or (n.background_rate() * 3600 if n.panda_away else 0)   # measured, else the Red Panda's
     reserve = UNLOCK_RESERVE(ctx)
-    # share of time in the Nest, from the measured twig rate (Red Panda earns the rest); unmeasured: assume half
-    meas = (rates.get("twigs") or 0) / 3600
-    f_nest = max(0.0, min(1.0, (meas - base_bg) / max(base_active - base_bg, 1e-9))) if meas > 0 else 0.5
-    base_mix = n.blended_rate(f_nest)
-    plan = nm.greedy_plan(n, budget=max(0.0, n.twigs - reserve), f_nest=f_nest)
+    base_mix = n.income_rate()
+    plan = nm.greedy_plan(n, budget=max(0.0, n.twigs - reserve))
     if silo_owned(ctx["save"]) and not peak_silo(ctx["save"]):
         # Grain Silo (pre-Dec 25 builds): held twigs multiply popcorn & seeds; keep only buys that beat holding (cost <= twigs x ln(1+g))
         t_left, rate_now, kept = silo_twigs(ctx["save"]), base_mix, []
@@ -1497,8 +1493,8 @@ def gen_nest(ctx: dict, rates: dict) -> list[Goal]:
         if key in nm.NATURE:
             title = f"Nest shop: {f['name']}"
         detail = (f"{pct(g['gain'] / max(base_mix, 1e-12))} twig income for {fmt(g['cost'])} twigs "
-                  f"(pays for itself in {_dur_txt(g['cost'] / max(g['gain'], 1e-9))}; you're in the Nest "
-                  f"~{f_nest * 100:.0f}% of the time, the Red Panda earns the rest).")
+                  f"(pays for itself in {_dur_txt(g['cost'] / max(g['gain'], 1e-9))}"
+                  + (" from the Red Panda's income while you're away)." if n.panda_away else " of chopping in the Nest)."))
         if key in nm.NATURE:
             detail = f"{nm.NATURE[key][3]}. " + detail
         if rank == 0 and reserve:
@@ -1506,10 +1502,11 @@ def gen_nest(ctx: dict, rates: dict) -> list[Goal]:
                                    ("Cooperation: Collection Post", reserve > (bm.UNLOCK_TWIGS if breeding_ready(ctx) and not bm.state(ctx["save"]).get("unlocked") else 0))) if on]
             detail += f" (Keeping {fmt(reserve)} twigs aside for {' and '.join(why)}.)"
         if rank == 0:
-            detail += (f" Full plan for your {fmt(n.twigs)} twigs: {_rate_txt(base_active)} → {_rate_txt(end.active_rate())} "
-                       f"while in the Nest; then limited by {end.bottleneck()}. Away from the Nest the Red Panda earns "
-                       f"~{_rate_txt(base_bg)} → ~{_rate_txt(end.background_rate())} — Twig Value, tree plantings and Stone Paths help that; "
-                       f"Peck upgrades only count while you're in the Nest. The plan weighs both by your time in the Nest.")
+            detail += (f" Full plan for your {fmt(n.twigs)} twigs: {_rate_txt(base_mix)} → {_rate_txt(end.income_rate())}"
+                       + (f" from the Red Panda; then limited by {end.bottleneck()}. The plan assumes you're on other maps: Peck "
+                          "upgrades only speed up your own chopping in the Nest, so they aren't suggested." if n.panda_away else
+                          f" while you chop in the Nest; then limited by {end.bottleneck()}. The Red Panda isn't working while "
+                          "you're away yet: that needs Nest II and its Assist mode."))
         out.append(Goal(id=f"nest:{key}:{f['level']}", category="Nest", title=title, detail=detail, progress=1,
                         eta_s=0, action_now=True, check=f["check"],
                         extra={"cost": g["cost"], "currency": "twigs", "bonus": max(0, 9 - 2 * rank),
@@ -1520,7 +1517,7 @@ def gen_nest(ctx: dict, rates: dict) -> list[Goal]:
     first_txt = ", ".join(groups[k]["first"]["name"] for k in order)
     shop_end = {o["key"]: o for o in end.shop()}
     for o in shop_end.values():
-        gain = o["after"].blended_rate(f_nest) / max(end.blended_rate(f_nest), 1e-12) - 1
+        gain = o["after"].income_rate() / max(end.income_rate(), 1e-12) - 1
         if o["key"] in nm.NATURE:
             # nature items: twig-paid ones still count for Grain Silo; a parent also unlocks its child
             kids = [k for k, par in nm.NATURE_PARENT.items() if par == o["key"] and k in shop_end]
@@ -1528,7 +1525,7 @@ def gen_nest(ctx: dict, rates: dict) -> list[Goal]:
             for k in kids:
                 nat[k] = True
             if kids:
-                both = o["after"].copy(nature=nat).blended_rate(f_nest) / max(end.blended_rate(f_nest), 1e-12) - 1
+                both = o["after"].copy(nature=nat).income_rate() / max(end.income_rate(), 1e-12) - 1
             if o.get("lock"):
                 par = nm.NATURE_PARENT.get(o["key"])
                 out.append(Goal(id=f"nest:{o['key']}:1", category="Nest",
@@ -1544,8 +1541,7 @@ def gen_nest(ctx: dict, rates: dict) -> list[Goal]:
             eta = (0.0 if have >= o["cost"] else ((o["cost"] - have) / twig_rate * 3600 if twig_rate > 0 else None))                 if cur == "twigs" else eta_for(ctx, cur, o["cost"], rates)
             parts = [o["desc"] + "."]
             if o["key"] == "paths":
-                parts.append(f"Red Panda twigs {_rate_txt(end.background_rate())} → {_rate_txt(o['after'].background_rate())} "
-                             f"(you're in the Nest ~{f_nest * 100:.0f}% of the time, so +{gain * 100:.0f}% overall).")
+                parts.append(f"Red Panda twigs {_rate_txt(end.background_rate())} → {_rate_txt(o['after'].background_rate())} while you're away.")
             elif gain > 0.001:
                 parts.append(f"{pct(gain)} twig income.")
             if o["key"] == "shore":
@@ -1572,7 +1568,7 @@ def gen_nest(ctx: dict, rates: dict) -> list[Goal]:
         if o["key"] in ("box_evo", "box_quad_evo") and not o.get("lock"):
             # an evolution adds nothing by itself: it opens the next box line (Quad Evolution also the Compost Bin)
             nxt_o = next((x for x in o["after"].shop() if x["key"] in ("specialize", "quad")), None)
-            g2 = (nxt_o["after"].blended_rate(f_nest) / max(end.blended_rate(f_nest), 1e-12) - 1) if nxt_o else 0
+            g2 = (nxt_o["after"].income_rate() / max(end.income_rate(), 1e-12) - 1) if nxt_o else 0
             cur = o["currency"]
             have = have_amount(ctx, cur)
             quad = o["key"] == "box_quad_evo"

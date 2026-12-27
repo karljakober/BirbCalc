@@ -6,10 +6,13 @@ Twig income (game getEstimatedTwigGenPerSecond):
     Red Panda (background, x0.55)                    = 2.5*1.2^tier * mineBlades * (1.5 with Stone Paths)
     tree HP regrowth/s = 12/30 (wild trees) + sum(box HP * trees per box) / (growth + 3)
         box HP 24 with Specialized Fertilizer else 12; growth 40s with Fertilizer else 60s;
-        trees per box: 1 normal, 2 specialized, 4 quadruple
+        trees per box: 1 normal, 2 specialized, 4 quadruple (Grove Expansion boxes come with 4)
     twigs per hit = (1 + 0.2*TwigValue) * resourceMult
         resourceMult = tier mult [1,2,5,10] * Watering Well x2 * Living Hedges x1.25 * Red Panda chill x1.5
-                       * cooperation Golden Fertilizer (+ quest/community/echo bonuses we can't see)
+                       * cooperation Golden Fertilizer * Forest Management (Sawmill) * (1 + quest twig bonus)
+                       * active nest_material_mult fish (+ the community goal's twig bonus, which the save doesn't have)
+    An active nest_tree_respawn_speed_mult fish speeds up wild spawns and the 3 s regrow delay.
+Red Panda while you're away (game canAssistInBackground / Yxe): needs its intro, "assist" mode and Nest II+.
 Forest upgrades (axe power, spawn rate, ...) are disabled in this build (constant zero levels).
 Twigs are only spent inside the Nest; they don't feed seeds/popcorn/feathers.
 """
@@ -108,6 +111,9 @@ class Nest:
     panda_chill: bool = False
     mine_blades: bool = False
     coop_fert_mult: float = 1.0
+    other_mult: float = 1.0        # Forest Management x quest twig bonus x active Nest-material fish
+    respawn_mult: float = 1.0      # active tree-respawn fish
+    panda_away: bool = False       # the Red Panda chops while you're on another map
     evo: int = 0
 
     @classmethod
@@ -122,6 +128,13 @@ class Nest:
         coop_lv = int(_n(((n.get("cooperation") or {}).get("levels") or {}).get("fertilizer")))
         coop = [1, 1.25, 1.5, 1.8, 2.1, 2.5][min(5, coop_lv)] if evo >= 5 and tier >= 2 else 1
         panda = save.get("redPanda") or {}
+        import carpentry_model as cpm      # local: these import a lot (and carpentry_model uses this module)
+        import fishing_model as fm
+        import parrot_model as pm
+        su = fm.Setup.from_save(save)
+        forestry = int(_n((((n.get("carpentry") or {}).get("production") or {}).get("upgrades") or {}).get("forestry")))
+        other = (cpm.forestry_mult(forestry) * (1 + pm._quest_bonus(save).get("twig_gain_mult", 0))
+                 * fm.active_buff_mult(su, "nest_material_mult"))
         return cls(
             unlocked=bool(n.get("unlocked", True)), tier=tier,
             twigs=_n((n.get("resources") or {}).get("twigs")),
@@ -136,7 +149,9 @@ class Nest:
             special=dict(cult.get("specialUpgrades") or {}), nature=dict(n.get("nature") or {}),
             panda_chill=bool(panda.get("introSeen")) and panda.get("mode") == "chill",
             mine_blades=_n((save.get("sunflowerUpgrades") or {}).get("d_mine_nest_blades")) > 0,
-            coop_fert_mult=coop, evo=evo)
+            coop_fert_mult=coop, evo=evo, other_mult=other,
+            respawn_mult=fm.active_buff_mult(su, "nest_tree_respawn_speed_mult"),
+            panda_away=bool(panda.get("introSeen")) and panda.get("mode") == "assist" and tier >= 1)
 
     def copy(self, **kw) -> "Nest":
         d = dict(self.__dict__)
@@ -150,7 +165,7 @@ class Nest:
         m *= 2 if self.special.get("wateringWell") else 1
         m *= 1.25 if self.nature.get("hedges") else 1
         m *= 1.5 if self.panda_chill else 1
-        return m * self.coop_fert_mult
+        return m * self.coop_fert_mult * self.other_mult
 
     def twigs_per_hit(self) -> float:
         return max(0.1, (1 + 0.2 * self.twig_value) * self.resource_mult())
@@ -169,8 +184,8 @@ class Nest:
         hp = 24 if self.special.get("specializedFertilizer") else 12
         growth = 40 if self.special.get("fertilizer") else 60
         main = self.quad * 4 + (self.specialized - self.quad) * 2 + (min(self.box_count, BOXES) - self.specialized)
-        trees = main + self.expansion  # expansion slots counted as 1 tree each (not verified)
-        return 12 / 30 + hp * trees / (growth + 3)
+        trees = main + 4 * self.expansion
+        return 12 / 30 * self.respawn_mult + hp * trees / (growth + 3 / self.respawn_mult)
 
     def _glade(self) -> float:
         return 1.2 if self.nature.get("glade") else 1.0
@@ -183,11 +198,15 @@ class Nest:
         """Twigs/s from the Red Panda while you are elsewhere."""
         return 0.55 * min(self.panda_hits(), self.tree_supply()) * self.twigs_per_hit() * self._glade()
 
-    def blended_rate(self, f_nest: float) -> float:
-        """Twigs/s when you spend a share f_nest of the time in the Nest (Red Panda the rest)."""
-        return f_nest * self.active_rate() + (1 - f_nest) * self.background_rate()
+    def income_rate(self) -> float:
+        """Twigs/s to plan with. You're nearly always on another map, so it's the Red Panda's background income; your own
+        chopping only counts while the Red Panda can't work without you (not met, chilling, or Nest I)."""
+        return self.background_rate() if self.panda_away else self.active_rate()
 
     def bottleneck(self) -> str:
+        """What limits income_rate()."""
+        if self.panda_away:
+            return "the Red Panda's chopping speed" if self.panda_hits() < self.tree_supply() else "tree regrowth"
         return "chopping speed" if self.birb_damage() < self.tree_supply() else "tree regrowth"
 
     # ------------------------------------------------------------- shop
@@ -248,9 +267,9 @@ class Nest:
         return out
 
 
-def greedy_plan(nest: Nest, budget: float | None = None, max_steps: int = 2000, f_nest: float = 1.0) -> list[dict]:
-    """Spend twigs greedily on whatever adds the most twigs/s per twig, at your real mix of Nest time (Birb
-    chopping) and time away (Red Panda): f_nest=1 is in-Nest income only. Returns the purchases in order."""
+def greedy_plan(nest: Nest, budget: float | None = None, max_steps: int = 2000) -> list[dict]:
+    """Spend twigs greedily on whatever adds the most twigs/s per twig (income_rate: the Red Panda's while
+    you're away). Returns the purchases in order."""
     budget = nest.twigs if budget is None else budget
     cur, plan = nest, []
     for _ in range(max_steps):
@@ -258,7 +277,7 @@ def greedy_plan(nest: Nest, budget: float | None = None, max_steps: int = 2000, 
         for o in cur.shop():
             if o["currency"] != "twigs" or o.get("lock") or o["cost"] > budget:
                 continue
-            gain = o["after"].blended_rate(f_nest) - cur.blended_rate(f_nest)
+            gain = o["after"].income_rate() - cur.income_rate()
             if gain <= 0:
                 continue
             eff = gain / o["cost"]
