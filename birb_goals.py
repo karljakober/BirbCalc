@@ -723,6 +723,7 @@ def gen_fishing(ctx: dict, rates: dict) -> list[Goal]:
         prog = sum(min(h, n) for _, n, h in need) / sum(n for _, n, _ in need) if need else 1.0
         parts, eta = [], 0.0
         rod_gear.clear()
+        rod_setups.clear()
         for fid, n, h in need:
             if h >= n:
                 continue
@@ -734,6 +735,7 @@ def gen_fishing(ctx: dict, rates: dict) -> list[Goal]:
                 eta = max(eta, (n - h) / rate * 3600 if rate else math.inf)
                 parts.append(f"{fm.name(fid)} {h}/{n} — use {gear_txt(b)}")
                 rod_gear.append(gear_item(fid, b))
+                rod_setups.append((fid, b))
             elif mfl:
                 es, gate = fm.expedition_setup_for(s, fid), floor_gate(ctx, mfl)
                 if es and not gate:
@@ -741,6 +743,7 @@ def gen_fishing(ctx: dict, rates: dict) -> list[Goal]:
                     eta = max(eta, fm.casts_for(n - h, b["p"]) * b["p"] / b["per_hour"] * 3600 if b["per_hour"] else math.inf)
                     parts.append(f"{fm.name(fid)} {h}/{n} — fish it yourself (seagulls can't go there): {gear_txt(b)}")
                     rod_gear.append(gear_item(fid, b))
+                    rod_setups.append((fid, b))
                 else:
                     eta = math.inf
                     parts.append(f"{fm.name(fid)} {h}/{n} (only in {fm.floor_label(mfl)}, fished by hand; first: {gate})")
@@ -752,9 +755,11 @@ def gen_fishing(ctx: dict, rates: dict) -> list[Goal]:
         return prog, parts, eta
 
     rod_gear: list[dict] = []
+    rod_setups: list[tuple[str, dict]] = []
     nr = fm.next_rod(s.owned_rods, s.evolution)
     if nr:
         prog, parts, eta = rod_fish(nr)
+        ctx["_rod_setups"] = list(rod_setups)            # for the Hook Memory target (apply_hook_memory)
         out.append(Goal(id=f"fish:rod:{nr['id']}", category="Fishing", title=f"Craft the {nr['name']} rod (tier {nr['tier']})",
                         detail=("; ".join(parts) + (". Older rods have fewer fish in the pool, so the target is likelier; "
                                                     "reel speed always comes from your fastest owned rod."
@@ -976,13 +981,42 @@ def hm_candidates(ctx: dict) -> list[dict]:
     return out
 
 
+def hm_rod_targets(ctx: dict) -> list[dict]:
+    """Per fish you catch yourself for the next rod: the fish worth having Hook Memory on meanwhile, i.e. ones you still
+    need that bite with that exact spot, rod and bait. Each: fish, where, opts (like hm_candidates, best first). Fish
+    the bonus at least halves come first (fastest first), then the rarest others, so there's always a pick in the pool."""
+    s: fm.Setup = ctx["setup"]
+    need = fm.needed_counts(s)
+    out = []
+    for rod_fid, b in ctx.get("_rod_setups") or []:
+        rows = (fm.expedition_catch_table(s, b["floor"], b["rod"], b["hook"], b["lure"]) if b.get("floor") else
+                fm.catch_table(s, b["rod"], b.get("bait"), b["hook"], b["lure"], None, b.get("loc") or fm.BRIDGE))
+        cph = b["per_hour"] / b["p"]
+        opts = []
+        for r in rows:
+            fid = r["fish"]["id"]
+            left = max(0, need.get(fid, 0) - s.inventory.get(fid, 0))
+            new = fid not in s.in_aquarium and s.inventory.get(fid, 0) == 0 and not fm.reserved_count(s, fid)
+            if r["p"] <= 0 or not (left or new or fid == rod_fid):
+                continue
+            b2 = {**b, "p": r["p"], "per_hour": r["p"] * cph}
+            opts.append({"fid": fid, "name": r["fish"]["name"], "b": b2, "where": gear_item(fid, b)["where"],
+                         "n": left or 1, "t": hm_time(ctx, fid, b2, left or 1),
+                         "why": f"need {left} more for crafting" if left else "new Aquarium species"})
+        opts.sort(key=lambda c: (0, c["t"]["h1"]) if c["t"]["worth"] else (1, c["b"]["p"]))
+        if opts:
+            out.append({"fish": fm.name(rod_fid), "where": opts[0]["where"], "opts": opts})
+    return out
+
+
 def apply_hook_memory(ctx: dict, rates: dict, goals: list[Goal]) -> list[Goal]:
     """Hook Memory (Fish Market workshop): one target fish gets +0.01% roll weight per other fish you catch where it can
     bite, reset when you catch it — huge for 1-in-millions fish, nothing for common ones. Before it's unlocked, farming
-    those fish waits for it (the unlock goal lists what it speeds up); once owned, suggest the target: one that bites
-    where your next rod sends you, else the fastest one, and keep a target that's already building a bonus."""
+    those fish waits for it (the unlock goal lists what it speeds up); once owned, suggest the target: one in the pool
+    you fish for your next rod (hm_rod_targets), else the fastest one, and keep a target that's already building."""
     cands = hm_candidates(ctx)
-    if not cands:
+    spots = hm_rod_targets(ctx) if fm.hm_state(ctx["save"])["owned"] else []
+    if not cands and not spots:
         return goals
     hm = fm.hm_state(ctx["save"])
     by_fid = {c["fid"]: c for c in cands}
@@ -1028,30 +1062,43 @@ def apply_hook_memory(ctx: dict, rates: dict, goals: list[Goal]) -> list[Goal]:
             ug.detail += f" Fish it speeds up that you still need: {lst}."
             ug.extra = {**(ug.extra or {}), "bonus": (ug.extra or {}).get("bonus", 0) + 5}
         return goals
-    # which target: one that bites where your next rod sends you (its bonus builds while you fish there)
-    rod = next((g for g in goals if g.id.startswith("fish:rod:") and not g.id.endswith(":locked")), None)
-    spots = {x["where"] for x in ((rod.extra or {}).get("gear") or [])} if rod else set()
-    here = [c for c in cands if c["where"] in spots]
-    pick = (here or cands)[0]
+    # which target: one in the pool you fish for your next rod (its bonus builds while you fish there)
     cur = by_fid.get(hm["target"])
-    if cur and hm["misses"] > 0 and (not here or cur in here):
-        pick = cur                                   # don't throw away a bonus that's building
+    here = None
+    if cur and hm["misses"] * hm["gain"] >= 1:       # a bonus that at least doubled a rare fish's odds: only give it up
+        spots = [sp for sp in spots if sp["opts"][0]["t"]["worth"]]      # for another rare fish
+    if spots:
+        for sp in spots:                             # don't throw away a bonus that's building in that pool
+            sp["pick"] = next((c for c in sp["opts"] if c["fid"] == hm["target"] and
+                               (hm["misses"] > 0 or not sp["opts"][0]["t"]["worth"])), sp["opts"][0])
+        here = next((sp for sp in spots if sp["pick"]["fid"] == hm["target"]), None) or min(
+            spots, key=lambda sp: (not sp["pick"]["t"]["worth"], sp["pick"]["t"]["h1"]))
+        rod = next((g for g in goals if g.id.startswith("fish:rod:") and not g.id.endswith(":locked")), None)
+        if rod:
+            rod.detail += " Hook Memory meanwhile: " + "; ".join(
+                f"{'keep it on' if sp['pick']['fid'] == hm['target'] else 'set it to'} {sp['pick']['name']}"
+                + (f" while you fish for {sp['fish']}" if sp["pick"]["name"] != sp["fish"] else "") + f" ({sp['where']})"
+                for sp in spots) + "."
+        pick = here["pick"]
+    else:
+        pick = cur if cur and hm["misses"] > 0 else cands[0]
     if hm["target"] == pick["fid"]:
         return goals
     curname = fm.name(hm["target"]) if hm["target"] else "nothing"
-    others = [c for c in cands if c is not pick]
+    others = [c for c in cands if c["fid"] != pick["fid"]]
     detail = (f"Fish Market workshop → Hook Memory → choose {pick['name']} ({pick['why']}, {pick['where']}): "
               f"{hm_txt(pick['t'])}. Each other fish you catch while it can bite adds +{hm['gain'] * 100:.2g}% to its "
               f"weight, with no cap, and catching it resets the bonus, so it pays off on 1-in-millions fish, not "
               f"common ones. Now set to {curname}"
               + (f" (+{hm['misses'] * hm['gain'] * 100:.3g}% built up, lost if you switch)" if hm["misses"] else "") + ". "
-              + (f"It bites where your next rod sends you ({pick['where']}), so the bonus builds while you fish there. "
+              + (f"It bites in the same pool, with the same gear, as {here['fish']} for your next rod, so the bonus builds "
+                 f"while you fish for that. " + ("" if pick["t"]["worth"] else "No rare fish you need bites there, so the gain is small. ")
                  if here else "")
               + ("Later targets: " + "; ".join(f"{c['name']} at {c['where']} (~{hours_txt(c['t']['h1'])})" for c in others[:6]) + "."
                  if others else ""))
     goals.append(Goal(id=f"hooks:target:{pick['fid']}", category="Fishing",
                       title=f"Fish Market workshop: set Hook Memory to {pick['name']}"
-                            + (f" (while you fish {pick['where']})" if here else ""),
+                            + (f" (while you fish for {here['fish']})" if here and here["fish"] != pick["name"] else ""),
                       detail=detail, eta_s=0.0, action_now=True, progress=0.9,
                       check={"kind": "path_eq", "path": ["fishing", "abyssalWorkshop", "memoryTargetId"], "value": pick["fid"]},
                       extra={"bonus": 20, "cost": 0, "free": True}))
