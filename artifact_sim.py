@@ -96,6 +96,7 @@ def fighter(p: "pm.Parrot", ex: dict, items: list, floor: int, boss: bool = Fals
     d = (100 + q.dmg_sk + a[1] * pool) * q.eq_mult("beak") * q.m_dmg
     h = (100 + q.hp_sk + a[0] * pool + q.art["maxHealthAdd"]) * q.eq_mult("armor") * q.m_hp
     r = (q.regen_sk + a[2] * pool + q.art["lifeRegenAdd"]) * q.eq_mult("aura") * q.m_regen
+    sp = (1 + sp) * pm.relic_mult(items).get("attackSpeed", 1) - 1      # its damage, HP and regen are already in q.art
     return Fighter(d * ex["damage"], h * ex["hp"], r * ex["regen"], (1 + sp) * ex["speed"], (1 + move) * ex["move"],
                    min(1.0, ex["relief"] + .2 * sum(rl)), pw, n)
 

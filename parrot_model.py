@@ -182,7 +182,8 @@ class Parrot:
         self.equip = {s_: (str((eq.get(s_) or {}).get("rarity") or "common"), int((eq.get(s_) or {}).get("level") or 1))
                       for s_ in ("beak", "armor", "aura")}
         self.temper = temper_levels(save)   # Mine Temper (game expeditionCycle.refinements), legendary gear only
-        self.art = _artifact_bonus(p, artifacts, max(1, em.highest_floor(save)))
+        self.awake = relics_awakened(save)
+        self.art = _artifact_bonus(p, artifacts, max(1, em.highest_floor(save)), self.awake)
         self._su, self._qmb = su, qmb
         self.mkt = market_buffs(save)     # active Fish Market contract buffs (timed), game getFishMarketParrotBuffBonus
         self._set_bases()
@@ -222,7 +223,7 @@ class Parrot:
         if temper:
             q.temper = {**self.temper, **temper}
         if parrot is not None:
-            q.art = _artifact_bonus(parrot, artifacts, max(1, self.highest))
+            q.art = _artifact_bonus(parrot, artifacts, max(1, self.highest), self.awake)
         return q
 
     def eq_mult(self, slot: str, override: tuple[str, int] | None = None) -> float:
@@ -407,6 +408,43 @@ EFFECT_DUEL = {"focused_assault", "redline_fury", "opening_strike", "resonant_re
                "combat_regen_relief_10", "scale_per_floor", "scale_per_artifact"}
 
 
+# Mythic relics (one at a time, in their own slot). Their stats multiply the summed artifact bonuses instead of adding to
+# them (game pMe): x(1 + stat x (1 + 0.12 x infusion) x 2 once Mythic Sacrifice III awakens them). Awakening doesn't double
+# their effect, which stacks with the matching artifact's (2 strongest copies count).
+RELICS = {
+    "Heart of the Veil": {"name": "Heart of the Veil", "rarity": "mythic", "effect": "storm_chain", "stats": {},
+                          "relic": {"damage": .75, "attackSpeed": .15}},
+    "Watcher's Oath": {"name": "Watcher's Oath", "rarity": "mythic", "effect": "resonant_recovery", "stats": {},
+                       "relic": {"maxHealth": 1.0, "lifeRegenMult": 1.0}},
+}
+
+
+def relics_awakened(save: dict) -> bool:
+    return _num(((save.get("expedition") or {}).get("mythicSacrifice") or {}).get("level")) >= 3
+
+
+def relic_item(name: str, infusion: int, awake: bool) -> tuple:
+    """A relic as an (artifact, infusion) set item."""
+    return {**RELICS[name], "awake": awake}, int(infusion or 0)
+
+
+def relic_mult(items: list) -> dict:
+    """{stat: multiplier} of the relic in a set (empty without one)."""
+    for a, inf in items:
+        if a and a.get("relic"):
+            m = (1 + .12 * int(inf or 0)) * (2 if a.get("awake") else 1)
+            return {k: 1 + v * m for k, v in a["relic"].items()}
+    return {}
+
+
+def equipped_relic(p: dict, awake: bool) -> list:
+    """[the relic in the relic slot], or []."""
+    for it in p.get("artifactInventory") or []:
+        if p.get("relicSlot") and it.get("instanceId") == p["relicSlot"] and it.get("name") in RELICS:
+            return [relic_item(it["name"], it.get("infusionLevel") or 0, awake)]
+    return []
+
+
 def _eff_key(eid: str | None) -> str | None:
     if not eid:
         return None
@@ -417,7 +455,8 @@ def _eff_key(eid: str | None) -> str | None:
 
 
 def artifact_set_bonus(items: list, floor: int = 1) -> dict:
-    """Bonuses of an equipped set. items = [(artifact dict, infusion level), ...]; copies past 2 are ignored."""
+    """Bonuses of an equipped set. items = [(artifact dict, infusion level), ...]; copies past 2 are ignored.
+    A relic (relic_item) in the set multiplies the total."""
     out = {"damage": 0.0, "maxHealth": 0.0, "lifeRegenMult": 0.0, "maxHealthAdd": 0.0, "lifeRegenAdd": 0.0,
            "attackSpeed": 0.0, "dmg_x": 1.0, "regen_x": 1.0, "regen_factor": COMBAT_REGEN, "sp_mult": 1.0}
     copies: dict = {}
@@ -450,6 +489,8 @@ def artifact_set_bonus(items: list, floor: int = 1) -> dict:
     if "scale_per_artifact" in pw:
         c = n["scale_per_artifact"]
         out["damage"] += max(0, kept - c) * (.08 + (.04 if c >= 2 else 0))
+    for k, m in relic_mult(items).items():
+        out[k] = (1 + out[k]) * m - 1
     if "combat_regen_relief" in pw:
         relief = min(1.0, .2 * sum(pw["combat_regen_relief"]))
         out["regen_factor"] = 1 - .5 * (1 - relief)
@@ -497,9 +538,9 @@ def equipped_items(p: dict, artifacts: dict | None = None) -> list:
     return out
 
 
-def _artifact_bonus(p: dict, artifacts: dict | None, floor: int = 1) -> dict:
-    """Bonuses from the equipped artifacts (see artifact_set_bonus)."""
-    return artifact_set_bonus(equipped_items(p, artifacts), floor)
+def _artifact_bonus(p: dict, artifacts: dict | None, floor: int = 1, awake: bool = False) -> dict:
+    """Bonuses from the equipped artifacts and relic (see artifact_set_bonus)."""
+    return artifact_set_bonus(equipped_items(p, artifacts) + equipped_relic(p, awake), floor)
 
 
 def market_buffs(save: dict, now_ms: float | None = None) -> dict[str, float]:

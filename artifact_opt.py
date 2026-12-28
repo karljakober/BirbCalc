@@ -1,7 +1,8 @@
 """Best Parrot artifact loadouts at every stage of the game.
 
 Rules (game code): 3 artifact slots, +1 at Parrot Rebirb I and +1 at Rebirb II (w0 = 3 + min(2, rebirbs)); only 2 copies
-of the same artifact count (h0); mythic relics (Heart of the Veil / Watcher's Oath) use their own relic slot. Floor 1 drops
+of the same artifact count (h0); mythic relics (Heart of the Veil / Watcher's Oath) use their own relic slot,
+and the search tries each set with every relic you own. Floor 1 drops
 only commons, Floor 2 up to uncommon, Floor 3+ everything up to legendary (rollRarity).
 
 Objectives, all scored with the hit-by-hit fight simulator in artifact_sim.py (your current gear, SP and buffs):
@@ -93,12 +94,21 @@ class Optimizer:
         disc = set(par.get("discoveredArtifacts") or []) | set(self.owned)
         seen = [RAR.index(a["rarity"]) for n_, a in self.by_name.items() if n_ in disc and a["rarity"] in RAR]
         self.access = max(seen) if seen else 0
-        self.current = pm.equipped_items(par, self.arts)
+        self.awake = pm.relics_awakened(save)
+        relic = pm.equipped_relic(par, self.awake)
+        self.current = pm.equipped_items(par, self.arts) + relic
+        # best copy of each relic you own, the equipped one first so it wins ties
+        lv: dict[str, int] = {}
+        for it in par.get("artifactInventory") or []:
+            if it.get("name") in pm.RELICS:
+                lv[it["name"]] = max(lv.get(it["name"], 0), int(it.get("infusionLevel") or 0))
+        worn = relic[0][0]["name"] if relic else None
+        self.relics = sorted(lv.items(), key=lambda x: (x[0] != worn, x[0]))
         self.ex = sim.extras(save)
         self.bands = sorted(((fl, b, pm.band_health(fl, b)) for fl in range(1, self.floor + 1) for b in range(5)),
                             key=lambda x: x[2], reverse=True)
         self.farm_band = self.farm(self.current, self.floor)[1]
-        inf = [i for _, i in self.current]
+        inf = [i for a, i in self.current if not a.get("relic")]
         self.ideal_inf = round(sum(inf) / len(inf)) if inf else 0      # compare "ideal" sets at your usual infusion
 
     def farm(self, items: list, floor: int) -> tuple[float, tuple[int, int]]:
@@ -138,7 +148,10 @@ class Optimizer:
         return sim.power(f, objective, guess)
 
     # ---- search
-    def best_set(self, objective: str, slots: int, max_rar: int, floor: int, owned_only: bool, inf: int = 0) -> tuple[float, list]:
+    def best_set(self, objective: str, slots: int, max_rar: int, floor: int, owned_only: bool, inf: int = 0,
+                 relic: tuple | None = None) -> tuple[float, list]:
+        """relic: (name, infusion) worn with every set."""
+        worn = [pm.relic_item(*relic, self.awake)] if relic else []
         pool = []
         for a in self.by_name.values():
             if a["rarity"] not in RAR or RAR.index(a["rarity"]) > max_rar or not _useful(a, objective):
@@ -164,7 +177,7 @@ class Optimizer:
                 c = used.get(n_, 0)
                 used[n_] = c + 1
                 out.append((self.by_name[n_], self.owned[n_][c] if owned_only else min(inf, _inf_cap(self.by_name[n_]))))
-            return out
+            return out + worn
 
         def sc(sig):
             if sig not in memo:
@@ -238,10 +251,16 @@ class Optimizer:
             floor = self.floor if now else fl
             rows.append({"label": label, "slots": slots, "maxRarity": RAR[mr], "floor": floor, "current": now})
             for obj in OBJECTIVES if now else ("boss", "packs"):
-                jobs.append((len(rows) - 1, (obj, slots, mr, floor, False, self.ideal_inf if now else 0)))
-                if now:
-                    jobs.append((len(rows) - 1, (obj, slots, mr, floor, True)))
-        for (i, job), (sc, items, alt) in zip(jobs, _run(self, [j for _, j in jobs], workers)):
+                for relic in (self.relics or [None]) if now else [None]:
+                    jobs.append((len(rows) - 1, (obj, slots, mr, floor, False, self.ideal_inf if now else 0, relic)))
+                    if now:
+                        jobs.append((len(rows) - 1, (obj, slots, mr, floor, True, 0, relic)))
+        found: dict = {}                           # one result per row, objective and own / ideal: the best relic's
+        for (i, job), res in zip(jobs, _run(self, [j for _, j in jobs], workers)):
+            k = (i, job[0], job[4])
+            if k not in found or res[0] > found[k][1][0] * (1 + 1e-9):
+                found[k] = (job, res)
+        for (i, _, _), (job, (sc, items, alt)) in found.items():
             row, obj, owned = rows[i], job[0], job[4]
             gain = sc / cur[obj] - 1 if cur[obj] > 0 and items else None
             if obj == "farm" and items:
@@ -283,12 +302,19 @@ def _run(o: Optimizer, jobs: list[tuple], workers: int) -> list[tuple]:
     return [o.search(j) for j in jobs]
 
 
+def _relic_text(a: dict, inf: int) -> str | None:
+    label = {"damage": "damage", "attackSpeed": "attack speed", "maxHealth": "max HP", "lifeRegenMult": "regen"}
+    return ", ".join(f"\u00d7{m:.2f} {label[k]}" for k, m in pm.relic_mult([(a, inf)]).items()) \
+        + (" (awakened)" if a.get("awake") else "") if a.get("relic") else None
+
+
 def _names(items: list) -> list[dict]:
     out = {}
     for a, inf in items:
         k = (a["name"], inf)
         out[k] = out.get(k, 0) + 1
-    return [{"name": n, "infusion": inf, "count": c, "rarity": next(a["rarity"] for a, _ in items if a["name"] == n),
+    return [{"name": n, "infusion": inf, "count": c,
+             "relic": next(_relic_text(a, i) for a, i in items if (a["name"], i) == (n, inf)), "rarity": next(a["rarity"] for a, _ in items if a["name"] == n),
              "effect": next(a.get("effect") for a, _ in items if a["name"] == n)} for (n, inf), c in out.items()]
 
 
@@ -304,7 +330,7 @@ def _key(save: dict) -> str:
     tot = max(1.0, sum(sk) + free)
     return repr((sorted(repr((i.get("name"), i.get("count"), i.get("infusionLevel"))) for i in par.get("artifactInventory") or []
                         if "Aura" not in str(i.get("name"))),
-                 par.get("equippedArtifacts"), par.get("equipmentUpgrades"), [round(x / tot, 1) for x in sk], round(free / tot, 1),
+                 par.get("equippedArtifacts"), par.get("relicSlot"), pm.relics_awakened(save), par.get("equipmentUpgrades"), [round(x / tot, 1) for x in sk], round(free / tot, 1),
                  round(math.log2(tot)), {k: round(v, 1) for k, v in sim.extras(save).items()},
                  em.parrot_rebirbs(save), em.highest_floor(save), pm.temper_levels(save)))
 
