@@ -76,8 +76,11 @@ def requirement_status(s: fm.Setup, req: dict, save: dict | None = None) -> dict
     """owned (unlocked copies), spare (owned minus copies reserved for crafting), short, catch rate per hour."""
     fid, shiny, n = req["fishId"], bool(req.get("shiny")), int(req.get("count") or 1)
     key = fid + "__shiny" if shiny and not fid.endswith("__shiny") else fid
-    locked = key in s.locked_fish or fid in s.locked_fish
-    owned = 0 if locked else int(s.inventory.get(key, 0))
+    locked = key in s.locked_fish
+    # Setup.inventory is keyed by base id and includes shinies; the game counts normal and shiny copies apart
+    n_shiny = int(s.shiny_inventory.get(fm.base_id(fid), 0))
+    have = n_shiny if shiny else int(s.inventory.get(fid, 0)) - n_shiny
+    owned = 0 if locked else max(0, have)
     reserved = 0 if shiny else fm.reserved_count(s, fid)
     spare = max(0, owned - reserved)
     f = fm.FISH.get(fid) or {}
