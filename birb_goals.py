@@ -26,6 +26,7 @@ import breeding_model as bm
 import desert_model as dm
 import quest_model as qm
 import parrot_model as pm
+import portal_model as ptm
 import rebirb_model as rbm
 import dave_model as dvm
 import market_model as mkm
@@ -45,6 +46,7 @@ CURRENCY_NAMES = {
     "goldenPopcorn": "Golden Popcorn", "monetariaMoneta": "Moneta", "echoPopcorn": "Echo Popcorn",
     "twigs": "Twigs", "bruteOre": "Brute Ore", "gold_ore": "Gold Ore", "strange_key": "Strange Key",
     "echoSeeds": "Echo Seeds", "archivist_book": "Archivist's Book",
+    "corruptedFeathers": "Corrupted Feathers",
 }
 CATEGORY = {"popcorn": "Popcorn", "goldenFeathers": "Feathers", "sunflowerSeeds": "Seeds",
             "goldenPopcorn": "Golden Popcorn", "monetariaMoneta": "Fishing", "bruteOre": "Mine", "twigs": "Nest",
@@ -4190,18 +4192,38 @@ def _portal_tree_txt() -> str:
     p1 = [n for n in ns if n.get("portal") == 1]
     p2 = [n for n in ns if n.get("portal") == 2]
     rng = lambda xs: f"{fmt(min(n['cost'] for n in xs))}–{fmt(max(n['cost'] for n in xs))}"
-    shop = ", ".join(f"{x['name']} ×{x['maxLevel']} ({x['description'].rstrip('.')})" for x in pt.get("shop") or [])
     return (f"Portal tree (Corrupted Feathers): {len(p1)} Portal I nodes ({rng(p1)}): "
             + ", ".join(f"{n['name']} ({fmt(n['cost'])})" for n in p1)
             + (f"; {len(p2)} Portal II nodes ({rng(p2)}): " + ", ".join(f"{n['name']} ({fmt(n['cost'])})" for n in p2)
                if p2 else "")
-            + (f". Permanent feather shop: {shop}." if shop else "."))
+            + ". Surviving 2, 3 and 15 min also opens the Popcorn Mult, Stability Mult and Last Reflection feather upgrades.")
+
+
+def _mmss(s: float) -> str:
+    return f"{int(s) // 60}:{int(s) % 60:02d}"
+
+
+def _portal_buffs_txt(ctx: dict, b: dict) -> str:
+    """The buff kit for a Portal run: owned fish to eat and the Nest hybrid to switch to."""
+    kit = []
+    for i in b["fish"]:
+        f = fm.FISH[fm.base_id(i)]
+        effs = [e for e in (f.get("effect"), f.get("secondaryEffect")) if e]
+        kit.append(f"{fm.name(i)} ({', '.join(ptm.EFFECTS.get(e['type'], 'popcorn') for e in effs if e['type'] in ptm.EFFECTS or e['type'] == ptm.GLOBAL)}"
+                   f"{', active' if i in ctx['setup'].active_fish else ', you own ' + fmt(ctx['setup'].inventory.get(i, 0))})")
+    txt = "Fish: " + (", ".join(kit) if kit else "you own no popcorn, move speed or pickup fish") + "."
+    if b["hybrid"]:
+        he = bm.hybrid_effects(b["hybrid"], fm.FISH)
+        if any(k in ptm.EFFECTS or k == ptm.GLOBAL for k in he):
+            txt += (f" Nest hybrid: {_pair_names(b['hybrid'])} ({', '.join(f'x{v:g} ' + bm.EFFECT_NAME.get(k, k) for k, v in he.items())})"
+                    + (", switch to it in the Nest first." if b["hybrid_changes"] else ", already active."))
+    return txt
 
 
 def gen_portal(ctx: dict, rates: dict) -> list[Goal]:
     """The Portal (save key "corruption", Evolution VI): timed runs earn Corrupted Feathers for a permanent tree;
-    surviving 20 min in Portal I opens Portal II (Dec 25: golden popcorn, embers, overheating, 8 permanent
-    upgrades + Auto Harvest). Not modelled in detail yet: one roadmap goal per step."""
+    surviving 20 min in Portal I opens Portal II. portal_model.py simulates Portal I runs for the buffs, the survival
+    estimate and the order to buy upgrades in, and switches to Portal II runs once that's open."""
     save = ctx["save"]
     c = save.get("corruption") or {}
     if ctx["evo"] < 6:
@@ -4209,7 +4231,6 @@ def gen_portal(ctx: dict, rates: dict) -> list[Goal]:
                      detail="Timed Portal runs earn Corrupted Feathers for a permanent upgrade tree; surviving 20 min "
                             "in Portal I opens Portal II.", progress=0, eta_s=None, action_now=False,
                      check={"kind": "never"}, extra={"penalty": 10, "held": "locked"})]
-    nodes = sum(1 for v in (c.get("nodes") or {}).values() if v)
     ex = save.get("expedition") or {}
     if not ex.get("hasFedRefugeMonster"):
         # game aW/QV: the Passage Refuge monster opens the central portal once fed 1e11 Echo Popcorn (one time).
@@ -4240,40 +4261,107 @@ def gen_portal(ctx: dict, rates: dict) -> list[Goal]:
                      progress=min(1.0, have / need), eta_s=eta, action_now=ready,
                      check={"kind": "flag", "path": ["expedition", "hasFedRefugeMonster"]},
                      extra={"main": True, "eta_bonus": 40, **({"bonus": 40} if ready else {})})]
+    kit = ptm.best_buffs(save, ctx["setup"])
+    now, best = kit["now"], kit["best"]
+    buffs = _portal_buffs_txt(ctx, kit)
     if not c.get("introduced") or int(num(c.get("runs"))) < 1:
         return [Goal(id="portal:first-run", category="Portal", title="Do your first Portal run",
                      detail="The Portal is open. Runs earn Corrupted Feathers for permanent Portal "
                             "upgrades (the cheapest costs 5). Survive 20 minutes in Portal I to open Portal II. "
-                            + _portal_tree_txt(),
+                            + buffs + " " + _portal_tree_txt(),
                      eta_s=0, action_now=True, check={"kind": "path_at_least", "path": ["corruption", "runs"], "value": 1},
                      extra={"bonus": 4})]
     out = []
-    if not c.get("secondPortalUnlocked"):
-        out.append(Goal(id="portal:second", category="Portal", title="Survive 20 min in Portal I to open Portal II",
-                        detail="Portal II adds golden popcorn, explosive embers, ember showers and overheating, with 8 "
-                               "permanent upgrades and Auto Harvest. Buy Portal upgrades with Corrupted Feathers to last longer.",
-                        eta_s=None, action_now=False, check={"kind": "flag", "path": ["corruption", "secondPortalUnlocked"]},
-                        extra={"bonus": 3}))
+    # 1. buffs: only popcorn, move speed and pickup range work in there, at half their bonus
+    gain = best["per_hour"] / max(1.0, now["per_hour"]) - 1
+    second = kit["portal"] == 2
+    # the Portal II numbers are for a finished tree; before that they only rank the buffs
+    full = second and all((c.get("nodes") or {}).get(n["id"]) is True for n in (GD.get("portal") or {}).get("nodes") or []) and \
+        num(c.get("featherPopcornLevel")) >= 7 and num(c.get("featherStabilityLevel")) >= 7 and num(c.get("featherReflectionLevel")) >= 2
+    if gain > .05:
+        pm_, sp_, pk_ = kit["mults"]
+        eat = [fm.name(i) for i in kit["fish"] if i not in ctx["setup"].active_fish]
+        do = (["eat " + ", ".join(eat)] if eat else []) + (
+            [f"switch to your {_pair_names(kit['hybrid'])} hybrid"] if kit["hybrid_changes"] else [])
+        out.append(Goal(id="portal:buffs", category="Portal", title="Before a Portal run: " + " and ".join(do),
+                        detail=f"{buffs} Inside: ×{pm_:.1f} popcorn, ×{sp_:.2f} move speed, ×{pk_:.2f} pickup. In Portal {'II' if second else 'I'} "
+                               + ("" if full or not second else "with a finished tree ") + f"that's about "
+                               f"{fmt(best['feathers'])} Corrupted Feathers per run instead of {fmt(now['feathers'])} with your current buffs. "
+                               "Only popcorn, move speed and pickup range buffs from fish and hybrids work in the portals, at half "
+                               "their bonus. Golden Popcorn, Echo Popcorn, Parrot, reel and seed buffs, Aquarium bonuses and tree "
+                               "upgrades do nothing there. Switch back afterwards for fighting or fishing (eating uses up one fish each time). Shiny fish aren't "
+                               "suggested. " + ("This set is picked for Portal II." if second else
+                                                "Portal II takes the same three buffs, but this set is picked for Portal I."),
+                        eta_s=0, action_now=True, check={"kind": "never"}, extra={"info": True}))
+    # 2. survival milestones
+    todo = [(sec, what) for sec, flag, what in ptm.MILESTONES if not c.get(flag)]
+    rec = num((c.get("portalBestSeconds") or {}).get("1"))
+    if todo and not second:
+        sec, what = todo[0]
+        ok = best["seconds"] >= sec
+        lv = best["levels"]
+        flag = next(f for s_, f, _ in ptm.MILESTONES if s_ == sec)
+        out.append(Goal(id=f"portal:survive:{sec}", category="Portal",
+                        title=f"Portal I: survive {_mmss(sec)} to open {what.split(' (')[0]}",
+                        detail=f"Your record is {_mmss(rec)}. With the best buffs you own, a run should last about {_mmss(best['seconds'])}"
+                               + (", so you can do this now. " if ok else ", so buy more Portal upgrades first. ")
+                               + "Next milestones: " + "; ".join(f"{_mmss(a)} {b}" for a, b in todo) + ". "
+                               + "During a run: keep Auto on and keep spending the popcorn, because spending it doesn't lower the feathers "
+                                 "you earn. Buy Abundant kernels most, and the other three whenever they're cheap. By the end of a run expect about "
+                               + ", ".join(f"{nm} lvl {lv[k] + (k == 'value')}" for k, (nm, *_) in ptm.RUN_SHOP.items())
+                               + ". Maxing Unstable fissures turns it into Harvest: press it when it's charged, every charge is +1 feather. "
+                               + buffs,
+                        progress=min(1.0, rec / sec), eta_s=best["seconds"] if ok else None, action_now=ok,
+                        check={"kind": "flag", "path": ["corruption", flag]}, extra={"bonus": 3}))
+    n2 = int(num(c.get("wastelandMilestones")))
+    if second and n2 < len(ptm.MILESTONES2):
+        sec, what = ptm.MILESTONES2[n2]
+        rec2, est = num((c.get("portalBestSeconds") or {}).get("2")), best["seconds"]
+        ok = full and est * .94 >= sec                # two real runs: 6% shorter and 2% longer than simulated
+        out.append(Goal(id=f"portal:survive2:{sec}", category="Portal", title=f"Portal II: survive {_mmss(sec)} ({what})",
+                        detail=f"Your record is {_mmss(rec2)}. " + (f"With the best buffs you own a run should last about {_mmss(est)} and earn "
+                                                                      f"~{fmt(best['feathers'])} Corrupted Feathers (two real runs came within 6% of the simulated time). " if full else
+                                                                      f"With a finished tree and the best buffs you own a run would last about {_mmss(est)}. ")
+                               + ("Stability drains faster every minute after 8:00, so a popcorn set ends before 20:00. For the run that gets "
+                                  "there, eat Watcher Spirit, Skeletal Eel and Abyssal Blue Jelly and switch to a Watcher Spirit + Skeletal Eel "
+                                  "hybrid (rare or better): simulated at about 20:20, so it's close. With a popcorn hybrid the same fish end "
+                                  "at about 18:30. That run earns far fewer feathers; go back to the popcorn set after it. Next: " if n2 == 4 else
+                                  "Heat starts at the milestone you're going for and ends the run soon after, whatever buffs you use. Next: ")
+                               + "; ".join(f"{_mmss(a)} {b}" for a, b in ptm.MILESTONES2[n2:]) + ". "
+                               + "During a run: keep Auto on. Max Golden crop, Dune breeze and Sand steps early: Dune breeze then turns into Solar "
+                                 "burst and Sand steps into Live embers. After that split popcorn between Sun kernels, Solar burst and Live embers "
+                                 "(levels 50, 100, 150 and 200 each add an effect). " + buffs,
+                        progress=min(1.0, rec2 / sec), eta_s=est if ok else None, action_now=ok,
+                        check={"kind": "path_at_least", "path": ["corruption", "wastelandMilestones"], "value": n2 + 1}, extra={"bonus": 3}))
+    # 3. what to spend Corrupted Feathers on
     fe = num(c.get("feathers"))
     owned = c.get("nodes") or {}
+    nodes = sum(1 for v in owned.values() if v)
     buy = [n for n in _portal_visible(c) if owned.get(n["id"]) is not True
            and all(owned.get(r) is True for r in n["requires"])]
-    ups = c.get("upgrades") or {}
-    shop = []
-    for x in (GD.get("portal") or {}).get("shop") or []:
-        lv = int(num(ups.get(x["id"])))
-        if lv < x["maxLevel"]:   # assumed ceil(cost x growth^level), the game's pattern for Portal shops
-            shop.append((x, lv, math.ceil(x["cost"] * x["growth"] ** lv)))
-    can = sorted([(n["cost"], n["name"], n["description"]) for n in buy if n["cost"] <= fe]
-                 + [(c_, f"{x['name']} lvl {lv + 1}/{x['maxLevel']}", x["description"]) for x, lv, c_ in shop if c_ <= fe])
-    if can:
-        out.append(Goal(id=f"portal:spend:{nodes}:{int(fe)}", category="Portal",
-                        title=f"Portal: spend {fmt(fe)} Corrupted Feathers — e.g. {can[0][1]} ({fmt(can[0][0])})",
-                        detail=f"You own {nodes} Portal nodes. Affordable now, cheapest first: "
-                               + "; ".join(f"{nm} ({fmt(cst)}): {d.rstrip('.')}" for cst, nm, d in can[:8])
-                               + ". Nodes need all their parents. The deeper branch (Resonant Feathers onward) appears "
-                                 "later in Portal I, and the Portal II nodes once Portal II is open. No value estimate yet.",
-                        eta_s=0, action_now=True, check={"kind": "never"}, extra={"info": True}))
+    ups = ptm.upgrades(save, buy, kit["mults"])
+    if ups:
+        left, now_buy = fe, []
+        for u in ups:                                 # best first; never skip ahead of one that's worth saving for
+            if u["cost"] > left:
+                break
+            left -= u["cost"]
+            now_buy.append(u)
+        row = lambda u: (f"{u['name']} ({fmt(u['cost'])}): {u['desc'].rstrip('.').replace('Every ? normal pickups: +? popcorn', 'every 10 normal pickups: +8 popcorn')}"
+                         + (f", then ~{fmt(u['run']['feathers'])} feathers and {_mmss(u['run']['seconds'])} per run" if u["run"] and not second else ""))
+        top = ups[0]
+        runs = math.ceil((top["cost"] - fe) / max(1, best["feathers"]))
+        title = (f"Portal: buy {', '.join(u['name'] for u in now_buy[:3])} ({fmt(sum(u['cost'] for u in now_buy[:3]))} Corrupted Feather{'s' if sum(u['cost'] for u in now_buy[:3]) != 1 else ''})"
+                 if now_buy else f"Portal: save for {top['name']} ({fmt(fe)}/{fmt(top['cost'])} Corrupted Feathers)")
+        out.append(Goal(id=f"portal:spend:{nodes}:{int(fe)}", category="Portal", title=title,
+                        detail=f"You have {fmt(fe)} Corrupted Feathers and {nodes} Portal nodes. "
+                               + ("" if now_buy or second else f"About {runs} more run{'s' if runs != 1 else ''} with the best buffs. ")
+                               + (f"With the best buffs a Portal I run now gives ~{fmt(best['feathers'])} feathers in {_mmss(best['seconds'])}. " if not second else "")
+                               + "Best value first: " + "; ".join(row(u) for u in ups[:6])
+                               + ". Estimates from a simulated Portal I run. Nodes without numbers aren't simulated.",
+                        progress=min(1.0, fe / top["cost"]),
+                        eta_s=0 if now_buy else None if second else runs * (best["seconds"] + ptm.RESTART_S), action_now=bool(now_buy),
+                        check={"kind": "never"}, extra={"info": True}))
     return out
 
 

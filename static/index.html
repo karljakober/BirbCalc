@@ -212,7 +212,7 @@ function render() {
   const s = state;
   const resEl = $("resources");
   resEl.innerHTML = Object.values(s.resources).map(r =>
-    `<div class="res"><small>${esc(r.name)}</small><b>${fmt(r.have)}</b><small>${r.rate ? "+" + fmt(r.rate) + "/h" : "rate: measuring…"}</small></div>`).join("");
+    `<div class="res"><small>${esc(r.name)}</small><b>${fmt(r.have)}</b><small>${r.note ? esc(r.note) : r.rate ? "+" + fmt(r.rate) + "/h" : "rate: measuring…"}</small></div>`).join("");
   const age = s.savedAt ? Math.round(Date.now() / 1000 - s.savedAt) : null;
   $("status").innerHTML = (s.error ? `<span class="err">${esc(s.error)}</span><br>` : "") +
     (age != null ? `save ${age}s old · ` : "") + `updated ${new Date(s.now * 1000).toLocaleTimeString()}`;

@@ -129,11 +129,15 @@ class AppState:
         cur, best = fm.cycle_seconds(s), fm.cycle_seconds(s, fish_ids=fm.best_buff_loadout(s))
         res = dict(save.get("resources", {}))
         res["twigs"] = bg.have_amount({"save": save, "res": res}, "twigs")
+        portal = save.get("corruption") or {}
+        res["corruptedFeathers"] = portal.get("feathers")
         self.cache = {
             "now": time.time(), "revision": rev, "error": self.last_error,
             "savedAt": (rev or 0) / 1000, "inRoom": in_room,
-            "resources": {k: {"name": bg.CURRENCY_NAMES.get(k, k), "have": bg.num(res.get(k)), "rate": rates.get(k)}
-                          for k in ("popcorn", "goldenFeathers", "sunflowerSeeds", "goldenPopcorn", "monetariaMoneta", "twigs")},
+            "resources": {k: {"name": bg.CURRENCY_NAMES.get(k, k), "have": bg.num(res.get(k)), "rate": rates.get(k),
+                              **({"note": "from Portal runs"} if k == "corruptedFeathers" else {})}
+                          for k in ("popcorn", "goldenFeathers", "sunflowerSeeds", "goldenPopcorn", "monetariaMoneta", "twigs")
+                          + (("corruptedFeathers",) if bg.num(portal.get("runs")) else ())},
             "stats": {"evolution": save.get("evolutionCount"), "rebirbs": save.get("rebirthCount"),
                       "fishingLevel": s.level, "fishPerHour": cur["fish_per_hour"], "bestFishPerHour": best["fish_per_hour"],
                       "aquariumPoints": fm.aquarium_points(s), "fishRate": rates.get("fish"),
