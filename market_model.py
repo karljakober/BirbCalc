@@ -245,6 +245,17 @@ def shiny_bait_pick(s: fm.Setup) -> dict | None:
     return best
 
 
+def contract_shinies_needed(save: dict, s: fm.Setup) -> dict[str, int]:
+    """Expedition fish id -> shiny copies still missing for ACCEPTED contracts. Only seagulls can catch these."""
+    out: dict[str, int] = {}
+    for c in market(save).get("acceptedContracts") or []:
+        for r in c.get("requirements") or []:
+            st = requirement_status(s, r)
+            if st["shiny"] and st["short_spare"] > 0 and (fm.FISH.get(st["fishId"]) or {}).get("type") == "expedition":
+                out[st["fishId"]] = out.get(st["fishId"], 0) + st["short_spare"]
+    return out
+
+
 def contract_fish_needed(save: dict, s: fm.Setup) -> dict[str, int]:
     """fish id -> copies still missing for ACCEPTED contracts (beyond spare copies), for the seagull planner."""
     out: dict[str, int] = {}

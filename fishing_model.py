@@ -1121,40 +1121,35 @@ def shiny_chance(s: Setup, save: dict, fish_id: str, bait_id=None, lure_id=None,
     return min(1.0, soft * post)
 
 
-def _catches_to_one(h: float, k0: float) -> float:
-    """Catches until the expected-hazard integral h * integral_{k0}^{k0+K} pity(k) dk reaches 1 (no softcap: a << 0.1)."""
-    cap_k = PITY_K * math.sqrt(PITY_CAP - 1)
-    def H(K):
-        lo, hi = k0, k0 + K
-        m = min(hi, cap_k)
-        v = 0.0
-        if m > lo:
-            v += (m - lo) + (m ** 3 - lo ** 3) / (3 * PITY_K ** 2)
-        if hi > max(lo, cap_k):
-            v += (hi - max(lo, cap_k)) * PITY_CAP
-        return h * v
+def _catches_to_shiny(h: float, k0: float) -> float:
+    """Average catches until the next shiny, at chance h * pity(k) per catch with pity counter k starting at k0 (no softcap:
+    a << 0.1): the sum over k of the chance that no shiny has come yet."""
     if h <= 0:
         return math.inf
-    lo, hi = 0.0, 1.0
-    while H(hi) < 1:
-        hi *= 2
-        if hi > 1e12:
-            return math.inf
-    for _ in range(60):
-        mid = (lo + hi) / 2
-        lo, hi = (mid, hi) if H(mid) < 1 else (lo, mid)
-    return hi
+    alive, total, k = 1.0, 0.0, k0
+    step = max(1.0, min(25.0, 0.02 / h))
+    while alive > 1e-5:
+        rate = h * _pity(k + step / 2)
+        left = alive * math.exp(-rate * step)
+        total += (alive - left) / rate
+        alive, k = left, k + step
+        if k > PITY_K * 7:                               # pity is at its cap: the rest is a constant rate
+            return total + alive / (h * PITY_CAP)
+    return total
 
 
-def catches_for_shinies(save: dict, n: int, p_target: float, a: float, post: float) -> float:
-    """Expected Birb catches (all fish) for n target shinies: pity starts at the save's counter and resets after each
-    shiny. p_target = share of catches that are the target species; a/post from shiny_base."""
+def catches_for_shinies(save: dict, n: int, p_target: float, a: float, post: float, rarity: str = "") -> float:
+    """Expected Birb catches (all fish) for n target shinies. ANY shiny resets pity, and each one is the target species with
+    chance p_target, so n / p_target shinies are needed. a/post from shiny_base, for the target; the fish caught along with a
+    legendary or mythic target mostly have twice its base chance."""
     if n <= 0:
         return 0.0
-    h = p_target * a * post
-    k0 = float(save.get("shinyPityCatches") or 0)
-    first = _catches_to_one(h, k0)
-    return first + (n - 1) * _catches_to_one(h, 0.0) if first != math.inf else math.inf
+    if p_target <= 0:
+        return math.inf
+    mix = 2 - p_target if rarity in ("legendary", "mythic") else 1.0
+    h = a * post * mix
+    shinies = max(1.0, n * mix / p_target)
+    return _catches_to_shiny(h, float(save.get("shinyPityCatches") or 0)) + (shinies - 1) * _catches_to_shiny(h, 0.0)
 
 
 def best_shiny_setup(s: Setup, save: dict, fish_id: str, n: int = 1) -> dict | None:
@@ -1184,7 +1179,7 @@ def best_shiny_setup(s: Setup, save: dict, fish_id: str, n: int = 1) -> dict | N
                 tops[k] = (h, r, b, a, post)
     cands = []
     for (fph, is_sb), (_, r, b, a, post) in tops.items():
-        c = catches_for_shinies(save, n, r["p"], a, post)
+        c = catches_for_shinies(save, n, r["p"], a, post, f.get("rarity"))
         if c == math.inf:
             continue
         price = ITEM[b]["cost"][0]["count"] if b and ITEM.get(b, {}).get("cost") else 0

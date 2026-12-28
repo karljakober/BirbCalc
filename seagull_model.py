@@ -7,10 +7,15 @@
 - Doctrines (fM): balanced; hunter = x1.3 interval, rerolls 72% of below-rare catches keeping the better one;
   training = x1.45 XP / x2 Sparrow share, but rerolls 56% of rare+ catches keeping the WORSE one.
   Rare Routes (d_rare_routes) adds a 15% below-rare reroll.
+- Every gull with Gull Sonar rolls twice and keeps the rarer fish; Seagull Rebirbs reroll below-rare catches (+2% each,
+  x2 at 100, up to 95%). Shiny chance: base 1e-5 for every rarity, no pity, Legend Lure and shiny contracts count.
 - Expedition-floor routes (gM) need Scout Gull (d_desert_scout_gull) and that floor reached: expedition_f1/f2/f4/f6,
   fishing x1.18/1.22/1.28/1.34 slower. They catch only that floor's Expedition fish (F8: expeditionCatchChance, rod
   tier gate per rarity, no bait applies so none is used). Tackle Crate (d_desert_tackle_crate) adds a 100% below-rare
   reroll there, keeping the better catch.
+
+Shiny Expedition fish for an accepted contract come first (_shiny_route): only gulls can catch them. The Specialist takes
+the one it finds fastest, the others fill in whichever is expected last.
 
 Targets, in order: fish still needed for your next rod / unlocked upgrades (weight 2 per type), then species not in
 the Aquarium (weight 1; Expedition fish with a Parrot buff 1.5, with a popcorn / seed / Golden Popcorn / SP buff 2). For one-off targets (a single new species) each later gull halves the weight of what an earlier gull
@@ -19,11 +24,13 @@ already covers, so the flock splits the work; multi-count crafting needs stay sh
 from __future__ import annotations
 
 import copy
+import math
 
 import expedition_model as em
 import fishing_model as fm
 import market_model as mkm
 
+RARITIES = ["common", "uncommon", "rare", "epic", "legendary", "mythic"]
 RARE_PLUS = {"rare", "epic", "legendary", "mythic"}
 DOCTRINE = {"balanced": (1.0, 0.0, 0.0), "hunter": (1.3, 0.72, 0.0), "training": (1.02, 0.0, 0.56)}  # interval, reroll, penalty
 SPECIALIST_MIGRATION, FLOCK_MIGRATION = 30, 3
@@ -57,33 +64,67 @@ def _rod_name(r: str | None) -> str:
     return fm.ROD[r]["name"] + " rod" if r in fm.ROD else (r or "?")
 
 
-def _adjust(rows: list[dict], specialist: bool, doctrine: str, rare_routes: bool, crate: bool = False) -> dict[str, float]:
-    """fish id -> chance per gull catch after the Specialist filter and doctrine rerolls."""
+def _rolls(save: dict, s: fm.Setup) -> tuple[bool, float]:
+    """(Gull Sonar owned, chance of the Seagull Rebirb reroll of a below-rare catch), game DRe / IRe."""
+    m = min(100, max(0, int((save.get("seagull") or {}).get("migrationCount") or 0)))
+    amp = float((save.get("sunflowerUpgrades") or {}).get("d_migration_amplifier") or 0)
+    return "d_gull_sonar" in s.upgrades, min(0.95, m * 0.02 * (2 if m >= 100 else 1) * (1 + 0.05 * amp))
+
+
+def _rerolls(doctrine: str, rare_routes: bool, crate: bool, instinct: float) -> tuple[float, float, float, float]:
+    return instinct, 0.15 if rare_routes else 0.0, DOCTRINE[doctrine][1], 1.0 if crate else 0.0
+
+
+def _below_rare(q: float, specialist: bool, doctrine: str, rare_routes: bool, crate: bool, rolls: tuple) -> float:
+    """Chance that the kept catch is below rare, when one roll is rare or better with chance q."""
+    if specialist:
+        return 0.0
+    sonar, instinct = rolls
+    b = (1 - q) ** (2 if sonar else 1)
+    r1, r2, r3, r4 = _rerolls(doctrine, rare_routes, crate, instinct)
+    b *= (1 - r1 * q) * (1 - r2 * q) * (1 - r3 * q)
+    b += (1 - b) * DOCTRINE[doctrine][2] * (1 - q)          # training: rare+ rerolled, the worse one is kept
+    return b * (1 - r4 * q)
+
+
+def _adjust(rows: list[dict], specialist: bool, doctrine: str, rare_routes: bool, crate: bool = False,
+            rolls: tuple = (False, 0.0)) -> dict[str, float]:
+    """fish id -> chance per gull catch after the Specialist filter and every reroll."""
     if specialist:
         rows = [r for r in rows if r["fish"]["rarity"] in RARE_PLUS]
-        tot = sum(r["p"] for r in rows) or 1
-        return {r["fish"]["id"]: r["p"] / tot for r in rows}
-    _, reroll, penalty = DOCTRINE[doctrine]
-    if rare_routes:
-        reroll = 1 - (1 - reroll) * (1 - 0.15)
-    if crate:
-        reroll = 1.0
-    q = sum(r["p"] for r in rows if r["fish"]["rarity"] in RARE_PLUS)
+    n = len(RARITIES)
+    base = [0.0] * n                                         # one roll, by rarity
+    for r in rows:
+        base[RARITIES.index(r["fish"]["rarity"])] += r["p"]
+    tot = sum(base) or 1
+    base = [x / tot for x in base]
+
+    def reroll(cur, chance, hit, better=True):
+        out = [0.0] * n
+        for i, pi in enumerate(cur):
+            c = chance if hit(i) else 0.0
+            out[i] += pi * (1 - c)
+            for j, pj in enumerate(base):
+                out[max(i, j) if better else min(i, j)] += pi * c * pj
+        return out
+    cur = reroll(base, 1.0 if rolls[0] else 0.0, lambda i: True)
+    if not specialist:
+        r1, r2, r3, r4 = _rerolls(doctrine, rare_routes, crate, rolls[1])
+        for c in (r1, r2, r3):
+            cur = reroll(cur, c, lambda i: i < 2)
+        cur = reroll(cur, DOCTRINE[doctrine][2], lambda i: i >= 2, better=False)
+        cur = reroll(cur, r4, lambda i: i < 2)
     out = {}
     for r in rows:
-        p, rare = r["p"], r["fish"]["rarity"] in RARE_PLUS
-        if rare:   # gained from rerolled below-rare catches; lost to training's keep-worse penalty
-            p = p * (1 + (1 - q) * reroll) * (1 - penalty * (1 - q))
-        else:
-            p = p * (1 - reroll * q) * (1 + penalty * q)
-        out[r["fish"]["id"]] = p
-    tot = sum(out.values()) or 1
-    return {k: v / tot for k, v in out.items()}
+        i = RARITIES.index(r["fish"]["rarity"])
+        out[r["fish"]["id"]] = r["p"] / tot * cur[i] / base[i] if base[i] else 0.0
+    return out
 
 
-def _score(rows: list[dict], weights: dict, specialist: bool, doctrine: str, rare_routes: bool, crate: bool) -> float:
+def _score(rows: list[dict], weights: dict, specialist: bool, doctrine: str, rare_routes: bool, crate: bool,
+           rolls: tuple = (False, 0.0)) -> float:
     """sum(weight x chance) over _adjust(...) without building its dict (thousands of setups per refresh): _adjust scales
-    every rare+ fish by one factor and every other fish by another, then normalizes."""
+    every fish of a rarity alike; here rare+ is one group, so Gull Sonar's shift from rare to epic+ is left out."""
     pr = pl = wr = wl = 0.0
     get = weights.get
     for r in rows:
@@ -96,14 +137,35 @@ def _score(rows: list[dict], weights: dict, specialist: bool, doctrine: str, rar
             wl += get(f["id"], 0) * p
     if specialist:
         return wr / (pr or 1)
-    _, reroll, penalty = DOCTRINE[doctrine]
-    if rare_routes:
-        reroll = 1 - (1 - reroll) * (1 - 0.15)
-    if crate:
-        reroll = 1.0
-    a = (1 + (1 - pr) * reroll) * (1 - penalty * (1 - pr))
-    b = (1 - reroll * pr) * (1 + penalty * pr)
-    return (a * wr + b * wl) / (a * pr + b * pl or 1)
+    below = _below_rare(pr, False, doctrine, rare_routes, crate, rolls)
+    return (wr / pr * (1 - below) if pr else 0.0) + (wl / pl * below if pl else 0.0)
+
+
+def _shiny_route(s: fm.Setup, save: dict, fid: str, specialist: bool, cur: dict, opts: tuple) -> dict | None:
+    """Best Expedition route setup for one gull to catch a shiny fid; val = relative shinies per second."""
+    rods, hooks, lures, routes, prog, rare_routes, crate, rolls = opts
+    fl = (fm.FISH.get(fid) or {}).get("expeditionFloor")
+    route = next((r for r in routes if fl and ROUTES[r][0] == fl), None)
+    if not route:
+        return None
+    best = None
+    tier = lambda x: fm.ROD[x]["tier"] if x in fm.ROD else x
+    for r in rods:
+        for h in hooks:
+            for l in lures:
+                rows = fm.expedition_catch_table(s, fl, r, h, l, prog)
+                if not any(x["fish"]["id"] == fid for x in rows):
+                    continue
+                a, post = fm.shiny_base(s, save, fid, None, l)
+                shiny = a * post / (1 if fm.FISH[fid]["rarity"] in ("legendary", "mythic") else 2)   # gulls: 1e-5 for all
+                for d in (["balanced"] if specialist else ["balanced", "hunter"]):
+                    p = _adjust(rows, specialist, d, rare_routes, crate, rolls).get(fid, 0.0)
+                    val = p * shiny / (DOCTRINE[d][0] * ROUTES[route][1] * (2.5 if specialist else 1))
+                    same = (tier(r) == tier(cur["rod"])) + (h == cur["hook"]) + (l == cur["lure"]) + (d == cur["doctrine"])
+                    if val > 0 and (best is None or val * (1 + 0.01 * same) > best["key"] * (1 + 1e-9)):
+                        best = {"key": val * (1 + 0.01 * same), "val": val, "route": route, "rod": r, "bait": None, "hook": h,
+                                "lure": l, "doctrine": d, "rows": rows, "crate": crate, "shiny_fish": fid, "shiny_p": p * shiny}
+    return best
 
 
 PARROT_FX = {"parrot_life_regen_mult": 1.0, "parrot_hp_mult": 1.0, "parrot_damage_mult": 1.0,
@@ -185,6 +247,9 @@ def _plan(save: dict, goals: list | None = None) -> dict:
     fc = focus(goals)
     tg = targets(s, fc, save)
     weights = {k: v["weight"] for k, v in tg.items()}
+    rolls = _rolls(save, s)
+    shiny_left = mkm.contract_shinies_needed(save, s)
+    shiny_rate = {fid: 0.0 for fid in shiny_left}             # shinies per second (relative) from the gulls placed so far
     order = sorted(range(n), key=lambda i: 0 if i == 2 and n == 3 else 1)   # Specialist first (narrowest pool)
     res: dict[int, dict] = {}
     for i in order:
@@ -200,7 +265,13 @@ def _plan(save: dict, goals: list | None = None) -> dict:
             tier = lambda x: fm.ROD[x]["tier"] if x in fm.ROD else x
             m = (route == cur_res["route"]) + (tier(r) == tier(cur_res["rod"])) + (h == cur_res["hook"])                 + (l == cur_res["lure"]) + (d == cur_res["doctrine"])
             return 1 + 0.01 * m
-        for route in routes:
+        sh = [x for x in (_shiny_route(s, save, fid, specialist, cur_res,
+                                       (rods, hooks, lures, routes, prog, rare_routes, crate, rolls)) for fid in shiny_left) if x]
+        if sh:     # first gull: the quickest one; later gulls: the one that would take longest so far
+            best = max(sh, key=lambda x: (shiny_left[x["shiny_fish"]] / shiny_rate[x["shiny_fish"]] if shiny_rate[x["shiny_fish"]]
+                                          else math.inf, x["val"]))
+            shiny_rate[best["shiny_fish"]] += best["val"]
+        for route in ([] if sh else routes):
             fl, rmult = ROUTES[route]
             for r in rods:
                 for b in (baits if fl == 0 else [None]):
@@ -211,7 +282,7 @@ def _plan(save: dict, goals: list | None = None) -> dict:
                             if not rows:
                                 continue
                             for d in (["balanced"] if specialist else ["balanced", "hunter"]):
-                                val = _score(rows, weights, specialist, d, rare_routes, crate and fl > 0) / (DOCTRINE[d][0] * rmult)
+                                val = _score(rows, weights, specialist, d, rare_routes, crate and fl > 0, rolls) / (DOCTRINE[d][0] * rmult)
                                 val *= keep(route, r, h, l, d)
                                 if best is None or val > best["val"] + 1e-12:
                                     best = {"val": val, "route": route, "rod": r, "bait": b, "hook": h, "lure": l,
@@ -221,11 +292,15 @@ def _plan(save: dict, goals: list | None = None) -> dict:
                     "hook": cur.get("equippedHookId"), "lure": cur.get("equippedLureId"),
                     "doctrine": "balanced" if specialist else "training", "p": {}}
         else:
-            best["p"] = _adjust(best["rows"], specialist, best["doctrine"], rare_routes, best["crate"])
+            best["p"] = _adjust(best["rows"], specialist, best["doctrine"], rare_routes, best["crate"], rolls)
         hits = sorted(((f, pv) for f, pv in best["p"].items() if f in tg), key=lambda x: -x[1] * tg[x[0]]["weight"])[:6]
         for f, _ in hits[:3]:
             if tg[f]["left"] <= 1:          # a one-off catch: let the next gull chase something else
                 weights[f] = weights.get(f, 0) * 0.5
+        shiny_hit = [] if not best.get("shiny_fish") else [{
+            "name": "shiny " + fm.name(best["shiny_fish"]), "rarity": fm.FISH[best["shiny_fish"]]["rarity"],
+            "why": f"need {shiny_left[best['shiny_fish']]} for a Fish Market contract", "chance": best["shiny_p"],
+            "one_in": 1 / best["shiny_p"]}]
         now = {"route": cur.get("routeId") or "bridge", "rod": cur.get("equippedRodId"), "bait": cur.get("equippedBaitId"), "hook": cur.get("equippedHookId"),
                "lure": cur.get("equippedLureId"), "doctrine": cur.get("doctrine") or "balanced"}
         rec = {k: best[k] for k in ("route", "rod", "bait", "hook", "lure", "doctrine")}
@@ -247,7 +322,7 @@ def _plan(save: dict, goals: list | None = None) -> dict:
                     "lure": _iname(rec["lure"]), "doctrine": rec["doctrine"]},
             "change": [k for k in ("route", "rod", "bait", "hook", "lure", "doctrine") if not (specialist and k == "doctrine") and not same(k)],
             "bait_left": baits_held.get(rec["bait"], 0) if rec["bait"] else None,
-            "targets": [{"name": fm.name(f), "rarity": fm.FISH[f]["rarity"] if f in fm.FISH else "", "why": tg[f]["why"],
+            "targets": shiny_hit + [{"name": fm.name(f), "rarity": fm.FISH[f]["rarity"] if f in fm.FISH else "", "why": tg[f]["why"],
                          "chance": pv, "one_in": (1 / pv) if pv > 0 else None} for f, pv in hits],
             "last": (cur.get("lastCatchSummary") or {}).get("name"),
         }

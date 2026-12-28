@@ -6703,9 +6703,10 @@ def gen_afk(ctx: dict, rates: dict, goals: list[Goal], hours: float) -> list[Goa
                         action_now=now, check=check or {"kind": "flag", "path": ["_never_"]},
                         extra={"afk_order": order[0], **extra}))
 
-    add("window", "Leave the game window open and visible (not minimized)",
-        "While the window is hidden or minimized the game only credits twigs, Field Notes SP and nest cultivation — "
-        "Parrot fights, your fishing and popcorn spawns pause. Turn off sleep/screen-off-suspend if your PC does that.",
+    add("window", "Leave the game running (minimized is fine) and keep the PC awake",
+        "A hidden or minimized game keeps playing: seagulls, Parrot fights, Auto-Fishing and popcorn all go on. Closing it stops "
+        "them, and you'd only get offline credit such as twigs, wood, Field Notes SP and Nest cultivation. Turn off sleep in "
+        "your PC's power settings; the screen can switch off.",
         now=False, info=True)
 
     tt = totem_state(save)
@@ -6830,9 +6831,11 @@ def gen_afk(ctx: dict, rates: dict, goals: list[Goal], hours: float) -> list[Goa
         elif x.id.startswith("market:claim:") and x.action_now:
             if any(u in x.id for u in useful):   # contract ids carry the buff type
                 add("mkt-" + x.id.split(":")[-1][-20:], "Claim before sleeping: " + x.title, x.detail, check=x.check)
+            elif any(u in x.id for u in ("shiny_chance_mult", "reel_speed_mult", "fishing_luck_mult", "xp_mult")):
+                continue      # its timer starts at the claim: worth keeping for when you fish yourself
             else:
                 add("mkt-" + x.id.split(":")[-1][-20:], "Turn in before sleeping (for the reputation): " + x.title,
-                    x.detail + " Its buff won't help tonight's plan, but holding a finished contract gains nothing.",
+                    x.detail + " Its buff won't help tonight's plan, but the reputation counts and it frees a contract slot.",
                     check=x.check)
     # --- buy what's affordable now (lasting effects keep paying all night); Rebirb if due
     for x in goals:
@@ -6847,7 +6850,7 @@ def gen_afk(ctx: dict, rates: dict, goals: list[Goal], hours: float) -> list[Goa
             "Permanent upgrades bought now keep working all night. Listed in the ⚡ Do now section.", now=True,
             ids=[x.id for x in buys])
     # --- what will be ready when you wake
-    skip = ("fish:", "aq:catch", "exp:boss") + (() if evo_first else ("exp:", "evo:", "parrot:", "forge:", "quest:main"))
+    skip = ("fish:", "aq:catch", "exp:boss", "market:fish:")      # these need you (or Birb) to do something else tonight + (() if evo_first else ("exp:", "evo:", "parrot:", "forge:", "quest:main"))
     wake = [x for x in goals if not x.action_now and x.eta_s and x.eta_s <= H * 3600 and x.category not in ("AFK", "Plan", "Main")
             and not x.id.startswith(skip)]
     if wake:

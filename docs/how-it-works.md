@@ -79,7 +79,7 @@ Twigs per hit include Forest Management, quest twig bonuses and active Nest fish
 - **Parrot**: the SP goal says which skill to set Auto-upgrade to.
 - **Shiny Hooks**: once Echo Field is owned, the Fish Market's Abyssal Workshop gets goals in order: Abyssal Workshop, Hook Memory, Prismatic Lens, then 5 Lens Polish levels. Crafting each species' Shiny Hook isn't valued yet.
 - **Echo shop levels**: Echo Value, Resonant Field, Echo Popcorn Mult and Chance (after Echo Field); Clone Duration and Capacity (after Echo Birb); Echo Sunflowers (after Echo Seed Generator).
-- **Shiny hunting**: a Fish Market contract that wants shiny bridge fish gets a Birb setup, a time estimate and a bait amount. The chance per catch is the game's own Fishdex shiny formula: base 2e-5 (1e-5 for legendary/mythic) × Aquarium shiny multiplier × pity × Prismatic Badge × Lake Guardian × shiny bait × Legend Lure, soft-capped above 10%, then × the contract shiny buff. Pity, 1 + (catches since your last shiny ÷ 2000)², is integrated over the hunt and resets after each shiny. Each setup is tried with the matching shiny bait (it filters the pool exactly like the type bait, multiplies shiny chance and uses 1 bait per catch) and without. The goal shows the faster one, the bait to buy (sized to the hunt), and the time with the normal bait. If you can't afford the shiny bait for the whole hunt, it suggests the normal bait. Left out: Moonlit Waters, which resets with every shiny, and Shiny Hooks. Expedition-floor shinies are Seagull-only, so bait doesn't apply.
+- **Shiny hunting**: a Fish Market contract that wants shiny bridge fish gets a Birb setup, a time estimate and a bait amount. The chance per catch is the game's own Fishdex shiny formula: base 2e-5 (1e-5 for legendary/mythic) × Aquarium shiny multiplier × pity × Prismatic Badge × Lake Guardian × shiny bait × Legend Lure, soft-capped above 10%, then × the contract shiny buff. Pity, 1 + (catches since your last shiny ÷ 2000)², is integrated over the hunt and resets after ANY shiny, so a target that is 4% of your catches needs about 25 shinies per copy. Each setup is tried with the matching shiny bait (it filters the pool exactly like the type bait, multiplies shiny chance and uses 1 bait per catch) and without. The goal shows the faster one, the bait to buy (sized to the hunt), and the time with the normal bait. If you can't afford the shiny bait for the whole hunt, it suggests the normal bait. Left out: Moonlit Waters, which resets with every shiny, and Shiny Hooks. Expedition-floor shinies are Seagull-only, so bait doesn't apply.
 - **Auric Bargain**: when you own it, every Golden Popcorn talent and shop level costs max(1, floor(75%)), as in the game's `getDiscountedUpgradeCost`. Cooperation nodes don't get the discount.
 - **Not modelled yet**: Woodpecker Rebirbs (in Carpenter's House I), Nest River fishing, Mythic Chests, the Fish Market redesign.
 
@@ -266,7 +266,7 @@ With the Nest's Grain Silo, popcorn AND seed gains are multiplied by 1 + 3.7 × 
 
 ## Active / AFK mode
 The header has a **🎮 Active / 😴 AFK** switch and an hours box (default 7, 1–16; stored in the browser). AFK mode is for leaving the game running while you sleep. It hides "What to play" and shows **😴 Before you sleep** (`gen_afk`), in order:
-- **Keep the window visible.** A hidden or minimized window only credits twigs, Field Notes SP and nest cultivation.
+- **Keep the game running.** It can be hidden or minimized: the game's clock runs in a background worker (every 250 ms instead of 16 ms) and still simulates gulls, Parrot fights, Auto-Fishing and popcorn. The twigs, Field Notes SP and cultivation credit only covers time it couldn't simulate, or time while the game was closed. (Read from the game code, not timed on a PC.)
 - **Tonight's activity**, whichever moves the main goals more:
   - Expedition SP farm: the deepest spot whose enemies have ≤60% of the health your Parrot can beat, so it survives unattended. Uses the SP/min at that spot; the Parrot won't push deeper on its own, so no growth trend. Main goal weighted ×1.5.
   - Bridge auto-fishing toward the next rod.
@@ -302,9 +302,9 @@ Hook and lure goals follow the game's gates: the previous hook (`requiredHookId`
   - **Holding:** a stat buff is held ("claim later") only when the fight is further away than the buff lasts.
   - **Other buffs:** claim when you'll use them.
   - **Buff slots** (3 at reputation 3, 4 at 5; the same cap as accepted contracts). When they're full, a ready contract says when the first slot frees (which buff, at what time). If its value beats the weakest running buff's remaining value, it says "claim now, replacing X" instead (the game lets you swap one). A claim that would take the last slot warns when another accepted contract is worth more and is ready or under 2 h of fishing away.
-  - **AFK mode** lists ready contracts under "Claim before sleeping". Contracts whose buff won't help tonight get "turn in for the reputation".
+  - **AFK mode** lists ready contracts under "Claim before sleeping". Finished contracts with a fishing or shiny buff that won't help tonight are left out, because the timer starts when you claim. Other buffs that won't help get "turn in for the reputation".
 - **Reserved fish.** Claiming takes fish from your inventory even if they're reserved for a rod/hook/upgrade. BirbCalc only counts spare copies as ready and warns otherwise.
-- **Seagulls** target fish for accepted contracts. Offers show their daily-refresh countdown, slot limits (2, 3 at rep level 3, 4 at level 5) and the 3 h accept cooldown.
+- **Seagulls** target fish for accepted contracts; shiny Expedition fish, which only gulls can catch, come before everything else. Offers show their daily-refresh countdown, slot limits (2, 3 at rep level 3, 4 at level 5) and the 3 h accept cooldown (it starts only when you abandon a contract).
 - **Reputation** goal per level; a low-priority shiny-bait pick (the fish type with the most housed species missing a shiny).
 - Active Fish Market buffs now count in the Parrot model (damage/HP added to the quest bonus, regen ×(1+v)).
 - Parrot offers and the Odd Key have no purchase path in this game build.
@@ -320,14 +320,14 @@ The right-hand column has a **🐦 Seagulls** section, made by `seagull_model.py
 - **Doctrines** (from the game code):
   - **Hunter** rerolls 72% of below-rare catches and keeps the better one, but fishes 1.3× slower.
   - **Training** rerolls 56% of rare-or-better catches and keeps the worse one, so it's suggested only when nothing is left to target.
-  - **Rare Routes** adds a 15% reroll.
+  - **Rare Routes** adds a 15% reroll, Seagull Rebirbs up to 95%, and **Gull Sonar** rolls every catch twice and keeps the rarer fish.
 - **Gull 3** is the Specialist. It only catches rare or better, fishes 2.5× slower, and always uses Balanced, so it's planned with a rare+ pool.
 - **Splitting targets.** One-off targets (a single new species) are spread across gulls. Multi-count crafting needs stay on every gull.
 - **Bait** is shared and used up per catch; the card shows how much is left.
 - **Routes.** With Scout Gull, each gull can also fish an Expedition floor you've reached (Floors 1, 2, 4 and 6). Those routes fish ×1.18 / 1.22 / 1.28 / 1.34 slower and catch only that floor's Expedition fish, by their catch chance and the rod's tier gate. Bait does nothing there, so none is used. Tackle Crate, once owned, adds a full below-rare reroll there. The card shows the best route per gull. Expedition fish missing from the Aquarium are targets: 1.5 for a Parrot buff, 2 for a popcorn/seed/Golden Popcorn buff.
 - **Evolution vs rod focus.** The planner compares the next Evolution-road boss ETA with the next rod's fishing ETA. If the boss is closer (within 1.5× of the rod time), Parrot-buff Expedition fish rank above crafting fish, weighted by buff size (regen/HP/damage/SP full, attack speed 0.8, move speed 0.4). Otherwise crafting fish come first. The section shows which focus is active and why. Parrot buffs work from a fish-buff slot; housing the fish adds Aquarium points and Expedition-biome tiers (+2% Parrot damage each).
 - **No churn.** On near-ties a gull keeps its current route and gear (a 1% preference per matching slot).
-- **Limits.** The modest effects of forecasts, the hook's catch speed, Gull Sonar and the Specialist's daily legendary (Mariana Phantom on Floor 4) are left out.
+- **Limits.** The modest effects of forecasts, the hook's catch speed and the Specialist's daily legendary (Mariana Phantom on Floor 4) are left out.
 
 ## Mine (Crow Cave)
 The Mine is the Crow's cave under Expedition Floor 1 (`mine_model.py`, data from the game's Mine tree list).
