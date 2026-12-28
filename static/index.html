@@ -12,8 +12,6 @@
   header { position:sticky; top:0; z-index:5; background:#101217ee; backdrop-filter:blur(4px); border-bottom:1px solid var(--line);
            padding:10px 18px; display:flex; flex-wrap:wrap; gap:8px 22px; align-items:center; }
   header h1 { font-size:16px; margin:0 8px 0 0; color:var(--accent); }
-  .res { display:flex; flex-direction:column; min-width:96px; }
-  .res b { font-size:15px; } .res small { color:var(--mute); font-size:11px; }
   .status { margin-left:auto; color:var(--mute); font-size:12px; text-align:right; }
   .status .err { color:var(--warn); }
   main { display:grid; grid-template-columns: minmax(0,2fr) minmax(280px,1fr); gap:18px; padding:18px; max-width:1400px; margin:auto; }
@@ -102,7 +100,6 @@
   <div class="mode"><button id="m-active" onclick="setMode('active')">🎮 Active</button><button id="m-afk" onclick="setMode('afk')">😴 AFK</button></div>
   <label class="afkh" id="afkh" hidden>for <input id="afk-hours" type="number" min="1" max="16" step="1" onchange="setHours(this.value)"> h</label>
   <div class="mode"><button id="m-room" aria-pressed="false" onclick="setRoom()" data-tip="Turn this on while you're in a multiplayer room that is public or has 2+ players: the game then pays x1.25 Rebirb feathers.&#10;The save doesn't show whether you're in one, so you have to set it yourself. A private room with only you in it gives no bonus.">👥 Multiplayer: off</button></div>
-  <div id="resources" style="display:contents"></div>
   <div class="status" id="status">loading…</div>
 </header>
 <main>
@@ -210,9 +207,6 @@ function detailHtml(g) {
 
 function render() {
   const s = state;
-  const resEl = $("resources");
-  resEl.innerHTML = Object.values(s.resources).map(r =>
-    `<div class="res"><small>${esc(r.name)}</small><b>${fmt(r.have)}</b><small>${r.note ? esc(r.note) : r.rate ? "+" + fmt(r.rate) + "/h" : "rate: measuring…"}</small></div>`).join("");
   const age = s.savedAt ? Math.round(Date.now() / 1000 - s.savedAt) : null;
   $("status").innerHTML = (s.error ? `<span class="err">${esc(s.error)}</span><br>` : "") +
     (age != null ? `save ${age}s old · ` : "") + `updated ${new Date(s.now * 1000).toLocaleTimeString()}`;
@@ -457,9 +451,7 @@ function renderBosses() {
     const boss = b.clears === 0 ? `<span style="color:var(--warn,#f5b041)">not beaten yet</span>`
       : left > 0 ? `respawns in ${mmss(left)} <span style="opacity:.7">(portal open)</span>` : `<b style="color:var(--ok,#58d68d)">ready</b>`;
     const el = b.elitesCooling ? ` · ${b.elitesCooling} elite group${b.elitesCooling > 1 ? "s" : ""} back in ${mmss((b.elitesNextAt - now) / 1000)}` : "";
-    const f = ex.farm[b.floor];
-    const farm = f ? ` · ~${fmt(f.spPerMinute)} SP/min` : "";
-    return `<div class="stat"><span>F${b.floor} ${esc(b.boss)} <span style="opacity:.6">×${b.clears}</span></span><span>${boss}${el}${farm}</span></div>`;
+    return `<div class="stat"><span>F${b.floor} ${esc(b.boss)} <span style="opacity:.6">×${b.clears}</span></span><span>${boss}${el}</span></div>`;
   });
   $("bosses").innerHTML = rows.join("");
   $("bosses-info").dataset.tip = `Bosses respawn ${ex.bossRespawnS / 60} min after a kill, elites ${ex.eliteRespawnS / 60} min`

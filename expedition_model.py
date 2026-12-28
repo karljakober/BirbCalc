@@ -32,6 +32,9 @@ FLOORS = [  # floor, mapId, boss type, boss display name
     (10, 32, "?", "Floor 10 boss"),
 ]
 FLOOR = {f[0]: f for f in FLOORS}
+# Floor 10 is the night Expedition: three areas, each with its own boss (kills in nightQuestStats, not questStats)
+NIGHT_BOSSES = [(32, "ice-fire-guardian", "Ice Fire Guardian"), (33, "flame-golem", "Flame Golem"),
+                (34, "black-knight-c", "Black Knight")]
 BOSS_RESPAWN_S, ELITE_RESPAWN_S = 480, 300
 HP_MULT = {1: 1, 2: 1200, 3: 25e4, 4: 3e8, 5: 6e10, 6: 18e12, 7: 54e14, 8: 1188e15, 9: 1188e15 * 800,
            10: 1188e15 * 800 * 400}
@@ -56,7 +59,17 @@ def highest_floor(save: dict) -> int:
 
 def boss_clears(save: dict) -> dict[int, int]:
     raw = ((exp_state(save).get("questStats") or {}).get("bossClearsByFloor")) or {}
-    return {int(k): int(_n(v)) for k, v in raw.items()}
+    out = {int(k): int(_n(v)) for k, v in raw.items()}
+    night = ((exp_state(save).get("nightQuestStats") or {}).get("bossClearsByFloor")) or {}
+    for k, v in night.items():                                # Floor 10 is counted apart from Floors 1-9
+        out[int(k)] = out.get(int(k), 0) + int(_n(v))
+    return out
+
+
+def night_boss_kills(save: dict, typ: str) -> int:
+    e = exp_state(save)
+    n = int(_n(((e.get("nightQuestStats") or {}).get("killsByEnemyType") or {}).get(typ)))
+    return max(n, 1) if typ == "black-knight-c" and e.get("lavaKingDefeated") is True else n
 
 
 def parrot_rebirbs(save: dict) -> int:
@@ -94,14 +107,16 @@ def boss_timers(save: dict, now_ms: float | None = None) -> list[dict]:
     clears = boss_clears(save)
     hi = highest_floor(save)
     out = []
-    for f, mid, typ, name in FLOORS:
+    rows = [r + (clears.get(r[0], 0),) for r in FLOORS if r[0] != 10] \
+        + [(10, mid, typ, name, night_boss_kills(save, typ)) for mid, typ, name in NIGHT_BOSSES]
+    for f, mid, typ, name, kills in rows:
         if f > hi:
             break
         boss_at = max([_n(v) for k, v in cds.items() if k.startswith(f"boss:{mid}:{f}:")] or [0])
         elites = [_n(v) for k, v in cds.items() if k.startswith(f"elite:{mid}:{f}:") and _n(v) > now_ms]
         if f == 9 and archivist_defeated(save):
             name = "Infernal Lord"
-        out.append({"floor": f, "boss": name, "clears": clears.get(f, 0),
+        out.append({"floor": f, "boss": name, "clears": kills,
                     "bossReadyAt": boss_at if boss_at > now_ms else 0,
                     "elitesCooling": len(elites), "elitesNextAt": min(elites) if elites else 0})
     return out

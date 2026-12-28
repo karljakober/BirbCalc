@@ -1811,6 +1811,13 @@ CARP_AREA_INTRO = {
 }
 
 
+def _carp_shop(area: str, item: dict) -> str:
+    """The Nest shop tab an item is in: the game lists what's paid in planks under PROJECTS, twig items under SHOP."""
+    if area == "Sawmill":
+        return "Sawmill"
+    return "Nest projects" if area == "Colony" or item["cost"].get("plank") else "Nest shop"
+
+
 def _carp_cost_txt(cost: dict, have: dict | None = None) -> str:
     parts = []
     for k in ("twigs", "wood", "plank"):
@@ -1889,7 +1896,7 @@ def gen_carpentry(ctx: dict, rates: dict) -> list[Goal]:
             if i["lock"]:
                 title = f"Unlock {i['name']}{lvl} (after {i['lock']})"
             else:
-                title = f"{area}: {i['name']}{lvl}"
+                title = f"{_carp_shop(area, i)}: {i['name']}{lvl}"
             wtxt = ""
             if wp:
                 if n_now:
@@ -6152,6 +6159,28 @@ def _multi_sun(ck: dict) -> bool:
 ABYSSAL = ("d_mine_abyssal_forge", "d_mine_abyssal_treasure")   # the two levelled Treasure Room nodes
 
 
+MINE_LVL_RE = re.compile(r"( → lvl (\d+)(?:/\d+)?)(?: \(buy \d+ levels now\))?")
+
+
+def mark_mine_levels(ctx: dict, goals: list[Goal]) -> list[Goal]:
+    """'→ lvl 301 (+3 levels)' on Mine upgrades (MINE tab, Mine tree, Treasure Room), once the shared budget has set the
+    levels, so merged Mine steps still say how many levels to buy of each."""
+    for g in goals:
+        ck = g.check or {}
+        uid = str(ck.get("id") or "")
+        if ck.get("kind") == "lvl_level" and (LVL.get(uid) or {}).get("tree") == "M":
+            lv = int(ctx["lvl"].get(uid) or 0)
+        elif g.id.startswith("mine:tree:") and ck.get("kind") == "sun_level":
+            lv = int(num(ctx["sun"].get(uid)))
+        else:
+            continue
+        m = MINE_LVL_RE.search(g.title)
+        n = int(m.group(2)) - lv if m else 0
+        if n > 0:
+            g.title = g.title[:m.start()] + f"{m.group(1)} (+{n} level{'s' if n > 1 else ''})" + g.title[m.end():]
+    return goals
+
+
 def group_abyssal(goals: list[Goal]) -> list[Goal]:
     """One Treasure Room goal for Abyssal Forge (Brute Ore) + Abyssal Treasure (Gold Ore), after the shared budget
     has set each one's levels. Done when both reach their target level."""
@@ -6224,12 +6253,15 @@ def _free_buy(g: Goal) -> bool:
 
 
 def group_popcorn_tab(goals: list[Goal]) -> list[Goal]:
-    """One step for every buy-now upgrade in the game's POPCORN tab (P tree: Popcorn Value, Auric Silo, Golden Popcorn
-    Value, Echo Value, Resonant Field …), after the shared budget has set each one's levels. Held ones stay separate."""
+    """One step per popcorn type (normal, golden, echo) for the buy-now upgrades in the game's POPCORN tab (P tree: Popcorn
+    Value, Auric Silo, Golden Popcorn Value, Echo Value, Resonant Field …), by the popcorn they cost, after the shared
+    budget has set each one's levels. Held ones stay separate."""
     parts = [g for g in goals if _free_buy(g) and (g.check or {}).get("kind") == "lvl_level"
              and (LVL.get((g.check or {}).get("id")) or {}).get("tree") == "P" and goal_currency(g) in POPCORN_TAB_CUR]
-    parts.sort(key=lambda g: POPCORN_TAB_CUR.index(goal_currency(g)))
-    return _merge_buys(goals, parts, "ptab", "POPCORN tab: buy ", "the POPCORN tab")
+    for cur in POPCORN_TAB_CUR:
+        goals = _merge_buys(goals, [g for g in parts if goal_currency(g) == cur], f"ptab:{cur}",
+                            f"{CURRENCY_NAMES[cur]}: buy ", "the POPCORN tab")
+    return goals
 
 
 def group_mine(goals: list[Goal]) -> list[Goal]:
@@ -6566,6 +6598,7 @@ def generate(save: dict, rates: dict, afk_hours: float | None = None, in_room: b
     goals = apply_seed_order(goals)
     goals = apply_echo_sf_first(ctx, rates, goals)
     goals = apply_shared_budget(ctx, rates, goals)
+    goals = mark_mine_levels(ctx, goals)
     goals = group_abyssal(goals)
     goals = apply_value(ctx, goals)
     goals = group_popcorn_tab(goals)                  # after apply_value, so each part keeps its "Gain:" text

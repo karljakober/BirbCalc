@@ -26,7 +26,7 @@ Twigs per hit include Forest Management, quest twig bonuses and active Nest fish
 
 **Riverside, Sawmill and Carpenter's Clearing** (`carpentry_model.py`, from the game's z4/u4 builders and maps constants).
 - **Gates:** all three need Nest IV and Evolution VI. While an area is gated it shows as one "Unlock …" roadmap goal that lists every item, its effect and its cost. Once it opens, every item gets its own goal with a per-item lock ("Unlock X (after Y)").
-- **Riverside:** Wood Workshop, Pollinator Garden, Compost Bin, Riverside Grove ×4, Hatchery Nursery, Reinforced Beds/Rows ×3 (planks, need the Sawmill and a Workbench) and Covered Storage ×3 (wood + planks).
+- **Riverside:** Wood Workshop, Pollinator Garden, Compost Bin, Riverside Grove ×4, Hatchery Nursery, Reinforced Beds/Rows ×3 (planks, need the Sawmill and a Workbench) and Covered Storage ×3 (wood + planks). Steps are named after the tab the game lists them in: "Nest projects" for what's paid in planks (Reinforced Beds/Rows, Covered Storage, Carpenter's Clearing buildings), "Nest shop" for the rest.
 - **Sawmill:**
   - Forest Management (×1.08 twigs per level), Timber Recovery and Precision Cutting, using the game's softcap cost series.
   - The plank workshop (600 wood, once Forestry and Timber are both 5).
@@ -70,6 +70,7 @@ Twigs per hit include Forest Management, quest twig bonuses and active Nest fish
 - **Portal runs** (`portal_model.py`): only popcorn, move speed and pickup range buffs from active fish and the active Nest hybrid work inside, each at half its bonus (game `RF`/`IF`: 1 + (mult − 1)/2). Aquarium, talents, gear, Golden Popcorn and Echo Popcorn don't count. The model steps a Portal I run every half second with the game's drain, recovery, spawn, run-shop and reward formulas. How fast Auto picks popcorn up is a fit to a 2D run of the game's steering on the island (about ±10%). It tries every set of owned non-shiny fish with every owned hybrid, and ranks feather buys by the gain in feathers per hour and survival time per feather spent. Shard Stride, Echo Arc and Reflective Reserve aren't simulated there. Once Portal II is open the buffs are picked for Portal II instead, with `run2()`: a fit of run time and feathers to `tools/portal2_sim.py`, a 2D run with golden popcorn, embers, heat and the whole tree owned (one fit per milestone reached, since each one moves heat; typically 1–3% off the simulator). Two real runs: 9:17 and 197k feathers against 9:54 and 206k simulated, then 13:45 and 336k against 13:26 and 304k. A third lasted 20:10 for 519k against about 18:00 and 381k, so long runs come out too short in the simulator; the cause isn't known yet. Before the tree is finished the Portal II numbers only rank the buffs.
 - **Sparrow**: Rebirbs go to 100. Feed XP is ×(1+1.9·√Rebirbs), so ×20 at 100. After Rebirb 36 (when the spawn bonus is maxed), a Rebirb only makes feeding cheaper.
 - **Target levels**: Training Grounds (Seeds menu) shows "→ lvl N (+k levels), aim for lvl T": N is as far as your balance goes, T is the last level that costs at most 2 h of seed income.
+- **Popcorn tab steps** are merged per popcorn type (Popcorn, Golden Popcorn, Echo Popcorn), and Mine upgrades show how many levels to buy ("→ lvl 301 (+3 levels)").
 - **Sawmill final levels** (`cpm.sawmill_plan`): Forest Management, Timber Recovery, Precision Cutting and the tools each show one goal, "→ lvl T (+k now)". T is the final level, k is how many levels you can buy today, and the goal is done at T. After that it stays hidden until higher income raises T.
   - Forest Management / Timber Recovery: T is the last level that costs at most 2 h of wood income.
   - Precision Cutting: the same 2 h limit on both wood and twig income, scaled down once a level adds less than 8% planks (each level adds a flat +10% of the base).
@@ -90,7 +91,7 @@ Twigs per hit include Forest Management, quest twig bonuses and active Nest fish
 - **Parrot Rebirbs.** I needs Floor 3 and Evo IV+, II needs Floor 6, III needs the Archivist. Each also shows the cost of the SP-sacrifice reset.
 - **The castle monster.** It can only be rescued after the Archivist (Floor 9) is beaten, and it unlocks Evolution VI.
 
-The **⚔️ Expedition bosses** panel shows live respawn countdowns for each boss and elite group from your save. Bosses respawn after 8 min and elites after 5, halved with Parrot Rebirb II. The panel also shows measured SP/min per floor.
+The **⚔️ Expedition bosses** panel shows live respawn countdowns for each boss and elite group from your save. Bosses respawn after 8 min and elites after 5, halved with Parrot Rebirb II. Floor 10 has three bosses, one per area, and the game counts their kills apart from Floors 1–9 (`nightQuestStats`).
 
 ## Sparrow and Seagull suggestions
 `companions_model.py` ports the Sparrow and Seagull rules.

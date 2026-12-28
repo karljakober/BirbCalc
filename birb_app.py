@@ -131,25 +131,16 @@ class AppState:
         self.recent_done = (newly + self.recent_done)[:20]
         s = fm.Setup.from_save(save)
         cur, best = fm.cycle_seconds(s), fm.cycle_seconds(s, fish_ids=fm.best_buff_loadout(s))
-        res = dict(save.get("resources", {}))
-        res["twigs"] = bg.have_amount({"save": save, "res": res}, "twigs")
-        portal = save.get("corruption") or {}
-        res["corruptedFeathers"] = portal.get("feathers")
         self.cache = {
             "now": time.time(), "revision": rev, "error": self.last_error,
             "savedAt": (rev or 0) / 1000, "inRoom": in_room,
-            "resources": {k: {"name": bg.CURRENCY_NAMES.get(k, k), "have": bg.num(res.get(k)), "rate": rates.get(k),
-                              **({"note": "from Portal runs"} if k == "corruptedFeathers" else {})}
-                          for k in ("popcorn", "goldenFeathers", "sunflowerSeeds", "goldenPopcorn", "monetariaMoneta", "twigs")
-                          + (("corruptedFeathers",) if bg.num(portal.get("runs")) else ())},
             "stats": {"evolution": save.get("evolutionCount"), "rebirbs": save.get("rebirthCount"),
                       "fishingLevel": s.level, "fishPerHour": cur["fish_per_hour"], "bestFishPerHour": best["fish_per_hour"],
                       "aquariumPoints": fm.aquarium_points(s), "fishRate": rates.get("fish"),
                       "historyMinutes": (self.income.rows[-1]["t"] - self.income.rows[0]["t"]) / 60 if len(self.income.rows) > 1 else 0},
             "expedition": {"bosses": em.boss_timers(save), "highestFloor": em.highest_floor(save),
                            "bossRespawnS": em.respawn_seconds(save, em.BOSS_RESPAWN_S),
-                           "eliteRespawnS": em.respawn_seconds(save, em.ELITE_RESPAWN_S),
-                           "farm": {str(k): v for k, v in em.farm_rates(save).items()}},
+                           "eliteRespawnS": em.respawn_seconds(save, em.ELITE_RESPAWN_S)},
             "seagulls": sgm.plan(save, goals),
             "aquarium": am.missing(save) if save.get("aquarium") else None,
             "goals": bg.goals_json(goals),
