@@ -2779,6 +2779,8 @@ def _fish_first_goal(ctx: dict, reserved: dict, now: dict, pairs: list[dict], va
 
 def _expedition_hybrid_goal(ctx: dict, st: dict, reserved: dict, moneta: float, rates: dict) -> list[Goal]:
     """Spare hybrid slot -> breed an Expedition (Parrot) hybrid to switch to before boss pushes."""
+    if parrot_done(ctx["save"]):
+        return []
     save = ctx["save"]
     cap = bm.capacity(save, fm.aquarium_points(ctx["setup"]))
     if cap < 2:
@@ -4220,6 +4222,20 @@ def _portal_buffs_txt(ctx: dict, b: dict) -> str:
     return txt
 
 
+def parrot_done(save: dict) -> bool:
+    """From the first Portal run on, the Parrot kills most enemies in one hit and nothing in the portals uses it, so goals
+    that only make it stronger are dropped. Floors, bosses, sacrifices, Parrot Rebirbs and the Mine stay: they open things."""
+    return num((save.get("corruption") or {}).get("runs")) >= 1
+
+
+PARROT_POWER_IDS = ("forge:", "nest:sp_training:", "breeding:expedition:", "breeding:exp_fuse", "totem:deeper:",
+                    "parrot:hold:", "parrot:spend:")
+
+
+def drop_parrot_power(ctx: dict, goals: list[Goal]) -> list[Goal]:
+    return [g for g in goals if not g.id.startswith(PARROT_POWER_IDS)] if parrot_done(ctx["save"]) else goals
+
+
 def gen_portal(ctx: dict, rates: dict) -> list[Goal]:
     """The Portal (save key "corruption", Evolution VI): timed runs earn Corrupted Feathers for a permanent tree;
     surviving 20 min in Portal I opens Portal II. portal_model.py simulates Portal I runs for the buffs, the survival
@@ -4320,10 +4336,10 @@ def gen_portal(ctx: dict, rates: dict) -> list[Goal]:
         ok = full and est * .94 >= sec                # two real runs: 6% shorter and 2% longer than simulated
         out.append(Goal(id=f"portal:survive2:{sec}", category="Portal", title=f"Portal II: survive {_mmss(sec)} ({what})",
                         detail=f"Your record is {_mmss(rec2)}. " + (f"With the best buffs you own a run should last about {_mmss(est)} and earn "
-                                                                      f"~{fmt(best['feathers'])} Corrupted Feathers (two real runs came within 6% of the simulated time). " if full else
+                                                                      f"~{fmt(best['feathers'])} Corrupted Feathers (real runs so far: from 6% shorter to 12% longer than simulated). " if full else
                                                                       f"With a finished tree and the best buffs you own a run would last about {_mmss(est)}. ")
-                               + ("Stability drains faster every minute after 8:00, so a popcorn set ends before 20:00. For the run that gets "
-                                  "there, eat Watcher Spirit, Skeletal Eel and Abyssal Blue Jelly and switch to a Watcher Spirit + Skeletal Eel "
+                               + ("Stability drains faster every minute after 8:00. Simulated runs with a popcorn set end before 20:00, but a "
+                                  "real one (Midas Fish, Watcher Spirit, Skeletal Eel and a Midas Fish hybrid) lasted 20:10. If yours falls short, eat Watcher Spirit, Skeletal Eel and Abyssal Blue Jelly and switch to a Watcher Spirit + Skeletal Eel "
                                   "hybrid (rare or better): simulated at about 20:20, so it's close. With a popcorn hybrid the same fish end "
                                   "at about 18:30. That run earns far fewer feathers; go back to the popcorn set after it. Next: " if n2 == 4 else
                                   "Heat starts at the milestone you're going for and ends the run soon after, whatever buffs you use. Next: ")
@@ -5024,6 +5040,14 @@ def gen_market(ctx: dict, rates: dict) -> list[Goal]:
     cooldown_s = max(0.0, float(m.get("contractAcceptCooldownUntil") or 0) / 1000 - time.time())
     goals: list[Goal] = []
     all_c = mkm.contracts(save, s, p, boss)
+    late = parrot_done(save)
+    if late:                                          # a Parrot buff is only worth its reputation now, if the fish are there
+        for c in all_c:
+            if c["buff"].startswith("expedition_"):
+                c["val"] = {**c["val"], "hours": 0.0, "kind": "rep", "hold": False, "short": "only worth the reputation",
+                            "note": "your Parrot doesn't need this buff any more, so it's only worth the reputation"}
+        all_c = [c for c in all_c if not c["buff"].startswith("expedition_") or c["ready"] and lvl < len(mkm.REP_LEVELS)
+                 and not c["ready_eats_reserved"]]
     for c in all_c:
         bn = mkm.BUFF_NAME.get(c["buff"], c["buff"])
         reward = f"+{c['value'] * 100:.0f}% {bn} for {c['dur_h']:.1f} h, +{c['rep']} reputation"
@@ -5912,7 +5936,7 @@ def gen_plan(ctx: dict, rates: dict, goals: list[Goal]) -> list[Goal]:
         d_next = dave or (dg[0] if dg else None)
     spm = p.sp_per_min()
     bf, bb, _ = p.best_farm()
-    lines = [f"Parrot: ~{fmt(spm)} SP/min farming floor {bf}, depth band {bb + 1}/5 (the deepest it can survive)."]
+    lines = [] if parrot_done(save) else [f"Parrot: ~{fmt(spm)} SP/min farming floor {bf}, depth band {bb + 1}/5 (the deepest it can survive)."]
     if e_next:
         lines.append("Expedition next: " + "; ".join(f"{t} in ~{_h(h * 3600)}" for h, t, _ in ms[:3] if h != math.inf) + ".")
     f_gear = gear_line((f_next.extra or {}).get("gear")) if f_next and (f_next.extra or {}).get("gear") else ""
@@ -6555,7 +6579,8 @@ def generate(save: dict, rates: dict, afk_hours: float | None = None, in_room: b
             ex = g.extra or {}
             if goal_currency(g) == "sunflowerSeeds" and not g.id.startswith(("sparrow:", "plan:"))                     and ex.get("not_spent") is not False and not ex.get("no_subsidy_note"):
                 g.detail += " Nature's Subsidy: you only need the seeds; buying doesn't spend them."
-    goals += gen_plan(ctx, rates, goals)
+    goals = drop_parrot_power(ctx, goals)
+    goals = drop_parrot_power(ctx, goals + gen_plan(ctx, rates, goals))
     for g in goals:
         g.score = score(g) - (g.extra or {}).get("penalty", 0) + (g.extra or {}).get("value_bonus", 0)
     by_id = {g.id: g for g in goals}
@@ -6707,8 +6732,8 @@ def gen_afk(ctx: dict, rates: dict, goals: list[Goal], hours: float) -> list[Goa
         bname = em.FLOOR[nb][3] if nb else "the next boss"
         add("expedition", f"Tonight: farm Expedition Floor {farm['floor']}, depth zone {farm['band'] + 1}/5 with Auto-attack on",
             f"Deepest spot whose enemies (~{fmt(farm['health'])} HP) are ≤{int(AFK_SAFETY * 100)}% of what your Parrot "
-            f"beats ({fmt(farm['hmax'])}), so it survives unattended. ~{fmt(farm['spm'])} SP/min → ~{fmt(sp_night)} SP over "
-            f"{H:.0f} h" + (f"; that's enough for {bname} — fight it when you wake." if need is not None and need <= sp_night
+            f"beats ({fmt(farm['hmax'])}), so it survives unattended. ~{fmt(farm['spm'])} SP/min → "
+            f"~{fmt(farm['spm'] * 60 * H)} SP over {H:.0f} h" + ("." if not nb else f"; that's enough for {bname} — fight it when you wake." if need is not None and need <= sp_night
                             else f" ({evo_val * 100:.0f}% of what {bname} needs).")
             + (f" Alternative: bridge auto-fishing would cover ~{fish_val * 100:.0f}% of the next rod." if rod_h else ""),
             check={"kind": "flag", "path": ["expedition", "isAutoAttack"]} if not exp.get("isAutoAttack") else None,
@@ -6797,8 +6822,8 @@ def gen_afk(ctx: dict, rates: dict, goals: list[Goal], hours: float) -> list[Goa
             "Gulls stop using bait when it runs out. Buy more (Moneta) or switch them to no-bait routes.")
     # --- Fish Market: claim buffs that pay off tonight (they last hours)
     useful = ("expedition_skill_point_mult", "expedition_attack_speed_mult", "expedition_move_speed_mult",
-              "expedition_life_regen_mult", "expedition_damage_mult", "expedition_hp_mult") if evo_first \
-        else ("reel_speed_mult", "fishing_luck_mult")
+              "expedition_life_regen_mult", "expedition_damage_mult", "expedition_hp_mult") if evo_first and not parrot_done(save) \
+        else () if evo_first else ("reel_speed_mult", "fishing_luck_mult")
     for x in goals:
         if x.id.startswith("market:offer:") and x.action_now and any(u in x.id for u in useful):
             add("mkt-" + x.id.split(":")[-1][-20:], "Claim before sleeping: " + x.title, x.detail, check=x.check)

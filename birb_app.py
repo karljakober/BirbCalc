@@ -56,7 +56,11 @@ class AppState:
 
     def _artifacts(self, save: dict) -> None:
         """Artifact plan for self.cache. It takes a second or two, so a new one is worked out in the background while
-        the page shows the previous one (artifactsPending tells the page to ask again soon)."""
+        the page shows the previous one (artifactsPending tells the page to ask again soon). None once the
+        Portal is reached: the Parrot no longer needs stronger sets, so the page hides the section."""
+        if bg.parrot_done(save):
+            self.cache["artifacts"], self.cache["artifactsPending"], self.art_job = None, False, None
+            return
         done = ao.cached(save)
         self.cache["artifacts"] = done or self.last_artifacts
         self.cache["artifactsPending"] = done is None
