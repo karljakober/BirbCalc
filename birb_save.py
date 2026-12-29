@@ -1,4 +1,4 @@
-"""Read Birb's live save data from its WebView2 IndexedDB storage.
+"""Read Birb's live save data from its WebView2 storage (IndexedDB, or Local Storage when that copy is newer).
 
 How the game stores saves (game version 0.12.0, saveVersion 14):
   %LOCALAPPDATA%/com.birb.game/EBWebView/Default/IndexedDB/
@@ -6,7 +6,10 @@ How the game stores saves (game version 0.12.0, saveVersion 14):
   Each blob file = Chromium IDB wrapper (ff 11 02) + Snappy-compressed
   V8-serialized object {key, payload, updatedAt, revision}.
   payload = base64( save_json XOR "BiRb_P0pC0rn_2024!" ).
-  The blob file is replaced (new id) on every save, every few seconds while playing.
+  The blob file is replaced (new id) on every save, about once a minute while playing.
+  Every save is also written to Local Storage (EBWebView/Default/Local Storage/leveldb): the same payload under the save
+  key, its revision under "birb_persistence_revision:" + key. When the IndexedDB connection breaks mid-session the game
+  only updates that copy and loads whichever has the higher revision, so both are read here and the newer one wins.
 
 Usage:
   python birb_save.py                 # dump the current save to save.json
@@ -24,6 +27,7 @@ import argparse
 import base64
 import json
 import os
+import re
 import struct
 import sys
 import time
@@ -34,6 +38,30 @@ BLOB_ROOT = (
     Path(os.environ.get("LOCALAPPDATA", ""))
     / "com.birb.game/EBWebView/Default/IndexedDB/http_tauri.localhost_0.indexeddb.blob"
 )
+LOCAL_STORAGE = Path(os.environ.get("LOCALAPPDATA", "")) / "com.birb.game/EBWebView/Default/Local Storage/leveldb"
+REVISION_PREFIX = "birb_persistence_revision:"
+SAVE_KEY = re.compile(r"birb_save(_.*slot_\d+)?")       # not the _steam_lineage, _last_safe... side records
+
+
+# ------------------------------------------------------------ file access
+def _read(path: Path) -> bytes:
+    """Read a file without ever stopping the game from deleting or replacing it: on Windows Python's own open() leaves
+    out FILE_SHARE_DELETE, so a delete during the read would fail."""
+    if os.name != "nt":
+        return path.read_bytes()
+    import ctypes
+    import msvcrt
+    from ctypes import wintypes
+    k32 = ctypes.WinDLL("kernel32", use_last_error=True)
+    k32.CreateFileW.argtypes = [wintypes.LPCWSTR, wintypes.DWORD, wintypes.DWORD, wintypes.LPVOID, wintypes.DWORD,
+                                wintypes.DWORD, wintypes.HANDLE]
+    k32.CreateFileW.restype = wintypes.HANDLE
+    # GENERIC_READ, share read + write + delete, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL
+    h = k32.CreateFileW(str(path), 0x80000000, 7, None, 3, 0x80, None)
+    if h == wintypes.HANDLE(-1).value:
+        raise ctypes.WinError(ctypes.get_last_error())      # FileNotFoundError / PermissionError, like open()
+    with os.fdopen(msvcrt.open_osfhandle(h, os.O_RDONLY | os.O_BINARY), "rb") as f:
+        return f.read()
 
 
 # ---------------------------------------------------------------- snappy
@@ -165,11 +193,117 @@ def decode_blob(data: bytes) -> dict:
     if data[:3] == b"\xff\x11\x02":  # Chromium compressed IDB value
         data = snappy_decompress(data[3:])
     rec = _V8(data).value()
-    raw = base64.b64decode(rec["payload"])
-    plain = bytes(c ^ XOR_KEY[i % len(XOR_KEY)] for i, c in enumerate(raw))
-    rec["save"] = json.loads(plain.decode("utf-8"))
-    del rec["payload"]
+    rec["save"] = decode_payload(rec.pop("payload"))
     return rec
+
+
+def decode_payload(payload: str) -> dict:
+    raw = base64.b64decode(payload)
+    plain = bytes(c ^ XOR_KEY[i % len(XOR_KEY)] for i, c in enumerate(raw))
+    return json.loads(plain.decode("utf-8"))
+
+
+# ------------------------------------------- Local Storage copy (LevelDB)
+def _table_entries(d: bytes):
+    """(key, sequence, is_value, value) of every entry in a LevelDB .ldb table."""
+    def block(off: int, size: int) -> bytes:
+        raw = d[off : off + size]
+        return snappy_decompress(raw) if d[off + size] == 1 else raw
+
+    def items(b: bytes):
+        end = len(b) - 4 - 4 * struct.unpack("<I", b[-4:])[0]
+        i, key = 0, b""
+        while i < end:
+            shared, i = _varint(b, i)
+            extra, i = _varint(b, i)
+            size, i = _varint(b, i)
+            key = key[:shared] + b[i : i + extra]
+            i += extra
+            yield key, b[i : i + size]
+            i += size
+
+    foot, i = d[-48:], 0
+    _, i = _varint(foot, i)
+    _, i = _varint(foot, i)
+    off, i = _varint(foot, i)
+    size, i = _varint(foot, i)
+    for _, handle in items(block(off, size)):
+        o, j = _varint(handle, 0)
+        n, _ = _varint(handle, j)
+        for k, v in items(block(o, n)):
+            tag = struct.unpack("<Q", k[-8:])[0]
+            yield k[:-8], tag >> 8, bool(tag & 255), v
+
+
+def _log_entries(d: bytes):
+    """The same for a LevelDB write-ahead .log; a half-written last record is ignored."""
+    rec, p = b"", 0
+    while p + 7 <= len(d):
+        if 32768 - p % 32768 < 7:                      # block trailer
+            p += 32768 - p % 32768
+            continue
+        size, kind = struct.unpack("<HB", d[p + 4 : p + 7])
+        if kind == 0 or p + 7 + size > len(d):
+            return
+        rec = (rec if kind in (3, 4) else b"") + d[p + 7 : p + 7 + size]
+        p += 7 + size
+        if kind not in (1, 4):
+            continue
+        seq, count = struct.unpack("<QI", rec[:12])
+        i = 12
+        for n in range(count):
+            put = rec[i] == 1
+            size, i = _varint(rec, i + 1)
+            key, i = rec[i : i + size], i + size
+            val = b""
+            if put:
+                size, i = _varint(rec, i)
+                val, i = rec[i : i + size], i + size
+            yield key, seq + n, put, val
+
+
+def _local_records(newer_than: dict[str, float]) -> list[dict]:
+    """Saves in Local Storage whose revision is above newer_than[key] (what IndexedDB has)."""
+    last: dict[bytes, tuple[int, bool, bytes]] = {}
+    for f in LOCAL_STORAGE.iterdir():
+        if f.suffix in (".ldb", ".log"):
+            for k, seq, put, v in (_table_entries if f.suffix == ".ldb" else _log_entries)(_read(f)):
+                if b"birb_" in k and (k not in last or seq > last[k][0]):
+                    last[k] = (seq, put, v)
+    text = {}
+    for k, (_, put, v) in last.items():
+        if put and b"\0\x01" in k:                     # "_<origin>\0" + string; strings start with 0 (UTF-16) or 1 (Latin-1)
+            text[k.split(b"\0\x01", 1)[1].decode("latin-1")] = v[1:].decode("latin-1" if v[:1] == b"\x01" else "utf-16-le")
+    out = []
+    for name, v in text.items():
+        key = name.removeprefix(REVISION_PREFIX)
+        if key == name or not SAVE_KEY.fullmatch(key) or key not in text:
+            continue
+        rev = json.loads(v)
+        if not rev.get("deleted") and rev["revision"] > newer_than.get(key, 0):
+            out.append({"key": key, "updatedAt": float(rev["revision"]), "revision": float(rev["revision"]),
+                        "save": decode_payload(text[key]), "file": str(LOCAL_STORAGE)})
+    return out
+
+
+def _newer_local(records: list[dict]) -> list[dict]:
+    """records with every save replaced by its Local Storage copy when that one is newer (mainRevision = the older one)."""
+    for _ in range(3):
+        try:
+            local = _local_records({r["key"]: r.get("revision") or 0 for r in records})
+        except FileNotFoundError:                      # the game compacted its files mid-read (or there are none)
+            if not LOCAL_STORAGE.exists():
+                break
+            time.sleep(0.1)
+            continue
+        except Exception:                              # never let the backup copy break the normal read
+            break
+        main = {r["key"]: r.get("revision") for r in records}
+        for r in local:
+            r["mainRevision"] = main.get(r["key"])
+        keys = {r["key"] for r in local}
+        return [r for r in records if r["key"] not in keys] + local
+    return records
 
 
 def _blob_files() -> list[Path]:
@@ -195,7 +329,7 @@ def load_records(retries: int = 5) -> list[dict]:
         try:
             for f in _blob_files():
                 try:
-                    data = f.read_bytes()
+                    data = _read(f)
                     rec = decode_blob(data)
                 except (FileNotFoundError, PermissionError):
                     continue  # game replaced the file mid-read
@@ -208,7 +342,9 @@ def load_records(retries: int = 5) -> list[dict]:
                 rec["file"] = str(f)
                 records.append(rec)
         except FileNotFoundError:
-            raise
+            if not LOCAL_STORAGE.exists():
+                raise
+        records = _newer_local(records)
         if records:
             records.sort(key=lambda r: r.get("updatedAt") or 0, reverse=True)
             return records

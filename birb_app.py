@@ -109,6 +109,7 @@ class AppState:
             save, rev = rec["save"], rec.get("revision")
             self.last_good = (save, rev, time.time())
             self.last_error = None
+            self.main_stuck = main_save_stuck(rec)
             (HERE / "save.json").write_text(json.dumps(save, indent=1), encoding="utf-8")  # keep CLI tools current
         except Exception as e:
             # The game swaps its save blob every ~60 s, so an occasional failed read is normal: reuse the last good one.
@@ -118,11 +119,13 @@ class AppState:
             else:
                 self.last_error = f"live save unavailable ({e}); showing save.json"
                 save, rev = json.loads((HERE / "save.json").read_text(encoding="utf-8")), None
+                self.main_stuck = None
         in_room = bool(self.tracker.state.get("inRoom"))
         key = (rev, self.afk_hours, in_room)
         if not force and self.cache is not None and key == self.cache_key:
             self.cache["now"] = time.time()
             self.cache["error"] = self.last_error
+            self.cache["mainStuckSince"] = self.main_stuck
             return self.cache
         self.income.add(save, rev)
         rates = self.income.rates()
@@ -132,7 +135,7 @@ class AppState:
         s = fm.Setup.from_save(save)
         cur, best = fm.cycle_seconds(s), fm.cycle_seconds(s, fish_ids=fm.best_buff_loadout(s))
         self.cache = {
-            "now": time.time(), "revision": rev, "error": self.last_error,
+            "now": time.time(), "revision": rev, "error": self.last_error, "mainStuckSince": self.main_stuck,
             "savedAt": (rev or 0) / 1000, "inRoom": in_room,
             "stats": {"evolution": save.get("evolutionCount"), "rebirbs": save.get("rebirthCount"),
                       "fishingLevel": s.level, "fishPerHour": cur["fish_per_hour"], "bestFishPerHour": best["fish_per_hour"],
@@ -150,6 +153,12 @@ class AppState:
         self._artifacts(save)
         self.cache_key = key
         return self.cache
+
+
+def main_save_stuck(rec: dict) -> float | None:
+    """When the game's main save (IndexedDB) last worked, if its Local Storage copy is over 5 minutes ahead of it."""
+    main = rec.get("mainRevision")
+    return main / 1000 if main and rec["revision"] - main > 300e3 else None
 
 
 APP = AppState()

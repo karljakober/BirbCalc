@@ -209,6 +209,7 @@ function render() {
   const s = state;
   const age = s.savedAt ? Math.round(Date.now() / 1000 - s.savedAt) : null;
   $("status").innerHTML = (s.error ? `<span class="err">${esc(s.error)}</span><br>` : "") +
+    (s.mainStuckSince ? `<span class="err">Birb's main save stopped updating at ${new Date(s.mainStuckSince * 1000).toLocaleTimeString([], { hour: "numeric", minute: "2-digit" })}. It's still saving to its backup copy. Close Birb normally and restart it to fix this.</span><br>` : "") +
     (age != null ? `save ${age}s old · ` : "") + `updated ${new Date(s.now * 1000).toLocaleTimeString()}`;
 
   const dismissed = new Set(s.dismissed), pinned = new Set(s.pinned);

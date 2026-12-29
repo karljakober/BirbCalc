@@ -2,6 +2,9 @@
 
 Detailed notes on every part of the app: which game systems it models, the formulas (ported from the game code where possible), how suggestions are ranked, and the known approximations. For setup see the [README](../README.md).
 
+## Reading the save
+The game writes every save twice, about once a minute: to IndexedDB and to Local Storage, each with a revision number. If the IndexedDB connection breaks mid-session, the game carries on with Local Storage only and says nothing. `birb_save.py` reads both and uses the higher revision, the same rule the game uses when it starts. The Local Storage copy reaches the disk in batches, so in that state the app can be a few minutes behind. When the main save is over 5 minutes behind the copy, the page says so and asks you to restart Birb. Files are opened so that the game can still delete or replace them during a read.
+
 ## After a game update
 ```
 python tools/extract_assets.py "C:/Program Files (x86)/Steam/steamapps/common/Birb/birb.exe" game_assets

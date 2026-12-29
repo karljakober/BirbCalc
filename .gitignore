@@ -5,6 +5,7 @@ tools/_regress_save.json
 data/app_state.json
 data/history.jsonl
 data/parrot_calib.json
+portal2-guide.md
 
 # --- Files extracted from the game (not ours to publish) ---
 # Re-create with: python tools/extract_assets.py <path to birb.exe> game_assets
