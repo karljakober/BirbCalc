@@ -1,5 +1,7 @@
 """Audit generated goals for text/logic inconsistencies (run: python -X utf8 tools/audit_goals.py [save.json])."""
-import json, re, sys, copy
+import json, random, re, sys, copy
+from collections import Counter
+from concurrent.futures import ProcessPoolExecutor
 sys.path.insert(0, ".")
 import birb_goals as g
 
@@ -52,7 +54,53 @@ def audit(save, tag=""):
         if uid and key in seen and ck.get("kind") not in ("all",):
             bad(x, f"same check target as {seen[key]}")
         seen.setdefault(key, x.id)
-    return out
+    return out + audit_budget(ctx, goals, bad, out)
+
+def audit_budget(ctx, goals, bad, out):
+    """Everything listed as "buy now" must be affordable together. New features are covered by this automatically."""
+    total, who = {}, {}
+    n0 = len(out)
+    for x in goals:
+        if not x.action_now or x.id.startswith(g.BUDGET_SKIP):
+            continue
+        sp, levels = g.goal_spend(ctx, x), re.findall(r"→ lvl (\d+)", x.title)
+        if sp is None and (levels or re.search(r"\bbuy\b", x.title, re.I)):
+            bad(x, "purchase with no known cost: give it extra 'spend' (or 'currency' + 'cost') so the budget counts it")
+        for c, v in (sp or {}).items():
+            total[c] = total.get(c, 0) + v
+            who.setdefault(c, []).append(x)
+        checks = x.check["checks"] if (x.check or {}).get("kind") == "all" else [x.check or {}]
+        want = [int(c.get("level", c.get("value"))) for c in checks if isinstance(c.get("level", c.get("value")), (int, float))]
+        if want and Counter(map(int, levels)) - Counter(want):       # one-off buys are named without a level
+            bad(x, f"title names levels {levels} but the step only covers {want}")
+        if "(later)" in x.title:
+            bad(x, "buy-now step names something for later")
+    for c, v in total.items():
+        have = g._budget_have(ctx, c)
+        if have is not None and v > have * 1.0001:
+            bad(who[c][0], f"OVER BUDGET: buy-now steps cost {g.fmt(v)} {c} together, have {g.fmt(have)}: " + ", ".join(y.id for y in who[c]))
+    new = out[n0:]
+    del out[n0:]
+    return new
+
+def mixed(save, seed):
+    """The save with random balances, so different sets of purchases become affordable together."""
+    R, s = random.Random(seed), copy.deepcopy(save)
+    def scale(d, k, lo, hi):
+        try:
+            if d and d.get(k) is not None: d[k] = float(d[k]) * 10 ** R.uniform(lo, hi)
+        except (TypeError, ValueError):
+            pass
+    for k in list(s.get("resources") or {}): scale(s["resources"], k, -3, 3)
+    nest = s.get("nest") or {}
+    for k in ("twigs", "wood"): scale(nest.get("resources"), k, -4, 2)
+    scale(((nest.get("carpentry") or {}).get("production") or {}).get("stock"), "plank", -5, 1)
+    scale(s.get("mine"), "goldOre", -1, 2)
+    return s
+
+def audit_mixed(a):
+    save, seed = a
+    return audit(mixed(save, seed), f"mixed balances {seed}")
 
 if __name__ == "__main__":
     s = json.load(open(sys.argv[1] if len(sys.argv) > 1 else "save.json", encoding="utf-8"))
@@ -67,6 +115,9 @@ if __name__ == "__main__":
         sv.setdefault("upgrades", {})[k] = 0
     sv["resources"]["popcorn"] = 1e6
     res += audit(sv, "after-rebirb")
+    with ProcessPoolExecutor(6) as ex:
+        for r_ in ex.map(audit_mixed, [(s, i) for i in range(24)]):
+            res += r_
     # unlock-step levels (x1 first level) that could trip single-level value checks
     ctx = g.ctx_from_save(s)
     for uid in g.LVL:

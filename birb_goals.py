@@ -60,12 +60,19 @@ def num(v) -> float:
         return 0.0
 
 
+# the game's number units (main.js Ef), one per factor 1,000
+UNITS = ("K M B T Qa Qi Sx Sp Oc No Dc UDc DDc TDc QaDc QiDc SxDc SpDc OcDc NoDc Vg UVg DVg TVg QaVg QiVg SxVg SpVg OcVg NoVg "
+         "Tg UTg DTg").split()
+_FMT_UNITS = [(float(f"1e{3 * i}"), s) for i, s in enumerate(UNITS, 1)][::-1]
+
+
 def fmt(n: float) -> str:
     if n is None or (isinstance(n, float) and math.isnan(n)):
         return "?"
     a = abs(n)
-    for div, suf in ((1e33, "Dc"), (1e30, "No"), (1e27, "Oc"), (1e24, "Sp"), (1e21, "Sx"), (1e18, "Qi"),
-                     (1e15, "Qa"), (1e12, "T"), (1e9, "B"), (1e6, "M"), (1e3, "K")):
+    if a >= 1e102:
+        return f"{n:.2e}".replace("e+", "e")
+    for div, suf in _FMT_UNITS:
         if a >= div:
             return f"{n/div:.2f}{suf}"
     return f"{n:.0f}" if a >= 10 else f"{n:.2f}".rstrip("0").rstrip(".")
@@ -1535,7 +1542,8 @@ def gen_nest(ctx: dict, rates: dict) -> list[Goal]:
     order: list[str] = []
     groups: dict[str, dict] = {}
     for step in plan:
-        g = groups.setdefault(step["key"], {"first": step, "last": step, "n": 0, "cost": 0.0, "gain": 0.0})
+        g = groups.setdefault(step["key"], {"first": step, "last": step, "n": 0, "cost": 0.0, "gain": 0.0, "steps": []})
+        g["steps"].append(step)
         if step["key"] not in order:
             order.append(step["key"])
         g["last"], g["n"], g["cost"], g["gain"] = step, g["n"] + 1, g["cost"] + step["cost"], g["gain"] + step["gain"]
@@ -1547,9 +1555,12 @@ def gen_nest(ctx: dict, rates: dict) -> list[Goal]:
             else f"Nest shop: buy {g['n']}x {f['name']} (to {l['level']}/{nm.BOXES if key != 'expansion' else nm.EXPANSION_BOXES})"
         if key in nm.NATURE:
             title = f"Nest shop: {f['name']}"
-        detail = (f"{pct(g['gain'] / max(base_mix, 1e-12))} twig income for {fmt(g['cost'])} twigs "
-                  f"(pays for itself in {_dur_txt(g['cost'] / max(g['gain'], 1e-9))}"
-                  + (" from the Red Panda's income while you're away)." if n.panda_away else " of chopping in the Nest)."))
+        def _pay_txt(steps):
+            cost_, gain_ = sum(x["cost"] for x in steps), sum(x["gain"] for x in steps)
+            return (f"{pct(gain_ / max(base_mix, 1e-12))} twig income for {fmt(cost_)} twigs "
+                    f"(pays for itself in {_dur_txt(cost_ / max(gain_, 1e-9))}"
+                    + (" from the Red Panda's income while you're away)." if n.panda_away else " of chopping in the Nest)."))
+        detail = _pay_txt(g["steps"])
         if key in nm.NATURE:
             detail = f"{nm.NATURE[key][3]}. " + detail
         if rank == 0 and reserve:
@@ -1557,20 +1568,23 @@ def gen_nest(ctx: dict, rates: dict) -> list[Goal]:
                                    ("Cooperation: Collection Post", reserve > (bm.UNLOCK_TWIGS if breeding_ready(ctx) and not bm.state(ctx["save"]).get("unlocked") else 0))) if on]
             detail += f" (Keeping {fmt(reserve)} twigs aside for {' and '.join(why)}.)"
         if rank == 0:
-            detail += (f" Full plan for your {fmt(n.twigs)} twigs: {_rate_txt(base_mix)} → {_rate_txt(end.income_rate())}"
+            detail += (f" If all your {fmt(n.twigs)} twigs went into Nest shop upgrades: {_rate_txt(base_mix)} → {_rate_txt(end.income_rate())}"
                        + (f" from the Red Panda; then limited by {end.bottleneck()}. The plan assumes you're on other maps: Peck "
                           "upgrades only speed up your own chopping in the Nest, so they aren't suggested." if n.panda_away else
                           f" while you chop in the Nest; then limited by {end.bottleneck()}. The Red Panda isn't working while "
                           "you're away yet: that needs Nest II and its Assist mode."))
         out.append(Goal(id=f"nest:{key}:{f['level']}", category="Nest", title=title, detail=detail, progress=1,
-                        eta_s=0, action_now=True, check=f["check"],
+                        eta_s=0, action_now=True, check=l["check"],
                         extra={"cost": g["cost"], "currency": "twigs", "bonus": max(0, 9 - 2 * rank),
-                               "twig_gain": g["gain"] / max(base_mix, 1e-12)}))
+                               "twig_gain": g["gain"] / max(base_mix, 1e-12),
+                               "payback_h": g["cost"] / max(g["gain"], 1e-9) / 3600,
+                               **({"level_costs": [x["cost"] for x in g["steps"]], "lvl_from": f["level"] - 1,
+                                   "level_txt": [_pay_txt(g["steps"][:j + 1]) for j in range(g["n"])]}
+                                  if " → lvl " in title else {})}))
     # 2. next purchases you can't afford yet (from the end state of the plan)
     spent = sum(s["cost"] for s in plan)
     left = n.twigs - spent - reserve
     first_txt = ", ".join(groups[k]["first"]["name"] for k in order)
-    ctx["_twig_plan"] = (spent, first_txt)            # gen_carpentry: twig-paid Riverside items share these twigs
     shop_end = {o["key"]: o for o in end.shop()}
     for o in shop_end.values():
         gain = o["after"].income_rate() / max(end.income_rate(), 1e-12) - 1
@@ -1673,13 +1687,7 @@ def gen_nest(ctx: dict, rates: dict) -> list[Goal]:
                         progress=prog / need, eta_s=eta if nxt <= cap else None,
                         action_now=prog >= need and nxt <= cap,
                         check={"kind": "nest_at_least", "path": ["tier"], "value": nxt}))
-    coop = _nest_coop_interior(ctx, rates, n, spent)
-    if spent:     # Cooperation twig levels draw on the same twigs as the Nest plan above
-        for g in coop:
-            if goal_currency(g) == "twigs" and g.action_now and (g.extra or {}).get("cost", 0) > n.twigs - spent:
-                g.detail += (f" Shares your {fmt(n.twigs)} twigs with the Nest plan ({fmt(spent)} on {first_txt}): "
-                             f"you can't do both right now, so buy this first only if you want it more than the twig income.")
-    out += coop
+    out += _nest_coop_interior(ctx, rates, n)
     return out
 
 
@@ -1705,7 +1713,7 @@ def _spend_txt(cur: str, ctx: dict | None = None) -> str:
     return " Seeds are only checked, not spent."
 
 
-def _nest_coop_interior(ctx: dict, rates: dict, n, twigs_planned: float = 0.0) -> list[Goal]:
+def _nest_coop_interior(ctx: dict, rates: dict, n) -> list[Goal]:
     save, out = ctx["save"], []
     nest = save.get("nest") or {}
     if n.evo < 5 or n.tier < 2:
@@ -1747,8 +1755,7 @@ def _nest_coop_interior(ctx: dict, rates: dict, n, twigs_planned: float = 0.0) -
             cost = math.ceil(base * growth ** L)
             have = have_amount(ctx, cur)
             seeds = cur == "sunflowerSeeds"             # only checked, not spent: every level the balance covers
-            costs = [] if lock else affordable_levels(lambda l: math.ceil(base * growth ** l), L, mx,
-                                                      have - (twigs_planned if cur == "twigs" else 0), free=seeds)
+            costs = [] if lock else affordable_levels(lambda l: math.ceil(base * growth ** l), L, mx, have, free=seeds)
             costs = costs or [cost]
             k = len(costs)
             to = L + k
@@ -1960,19 +1967,16 @@ def gen_carpentry(ctx: dict, rates: dict) -> list[Goal]:
                       + f" {_carp_cost_txt(i['cost'], c.res)}."
                       + (f" Paid {fmt(i['paid'])}/{fmt(i['total'])} planks; each stage is 30/70/100%." if i.get("total") else "")
                       + (f" +{gain * 100:.0f}% twig gains." if gain else "") + wtxt)
-            planned, plan_txt = ctx.get("_twig_plan") or (0.0, "")
-            if area == "Riverside" and not i["lock"] and planned and not short and (i["cost"].get("twigs") or 0) > c.res["twigs"] - planned:
-                detail += (f" Shares your {fmt(c.res['twigs'])} twigs with the Nest plan ({fmt(planned)} on {plan_txt}): "
-                           f"you can't do both in full right now.")
             level_ex = {}
             if len(costs) > 1:                                  # lets the shared budget trim it to fewer levels
                 txt = [(f"{j} levels cost" if j > 1 else "Costs")
                        + f" {_carp_cost_txt({u: sum(x[u] for x in costs[:j]) for u in i['cost']}, c.res)}." for j in range(1, len(costs) + 1)]
-                level_ex = {"level_costs": [x[cur] for x in costs], "level_txt": txt,
+                level_ex = {"level_costs": [x[cur] for x in costs], "level_spend": costs, "level_txt": txt,
                             "lvl_base": f"{_carp_shop(area, i)}: {i['name']}", "lvl_from": i0["level"] - 1}
             bonus = 8 if prod_gain else 10 if i["key"] in ("bench", "tools", "mastery") else 4   # road to the Woodpecker
             action = not i["lock"] and not short
             cost_v = i["cost"].get(cur) or total
+            spend = dict(i["cost"])                             # every currency it takes, for the final budget
             first = False
             if i["key"] == "workshop" and not i["lock"]:
                 bonus = 16
@@ -1988,6 +1992,7 @@ def gen_carpentry(ctx: dict, rates: dict) -> list[Goal]:
                     title += f" — saw {fmt(miss)} planks first (~{fmt(wood_need)} wood)"
                     action = enough
                     cur, cost_v = "wood", wood_need + (i["cost"].get("wood") or 0)   # what you actually spend (shared budget)
+                    spend = {**spend, "wood": cost_v, "plank": i["cost"]["plank"] - miss}
                     first = True
                     eta = 0.0 if enough else ((wood_need - c.res.get("wood", 0)) / wood_r * 3600 if wood_r else eta)
                     detail = (f"{detail} Planks come from wood at the Sawmill: 1 wood → {ppw:.2f} planks now "
@@ -2002,7 +2007,7 @@ def gen_carpentry(ctx: dict, rates: dict) -> list[Goal]:
             out.append(Goal(id=f"carp:{i['key']}:{i0['level']}", category="Nest", title=title, detail=detail,
                             progress=0 if i["lock"] else have_frac, eta_s=eta,
                             action_now=action, check=i["check"],
-                            extra={"cost": cost_v, "currency": cur, "twig_gain": gain, "prod_gain": prod_gain, **level_ex,
+                            extra={"cost": cost_v, "currency": cur, "twig_gain": gain, "prod_gain": prod_gain, "spend": spend, **level_ex,
                                    **({"budget_first": True} if first else {}),
                                    **({"penalty": 10, "held": "locked"} if i["lock"] else {"bonus": bonus})}))
     return out
@@ -4090,7 +4095,7 @@ def gen_dave_care(ctx: dict, rates: dict) -> list[Goal]:
                         detail=f"Costs {fmt(spent)} seeds in total (have {fmt(seeds)}); {eff}." + note
                                + (f" Spending lowers {lt} until the seeds refill." if lt else ""),
                         eta_s=0, action_now=True, check={"kind": "dave_training_at_least", "value": L + n},
-                        extra={"cost": spent, "currency": "daveTraining", "bonus": 8}))
+                        extra={"cost": spent, "currency": "daveTraining", "spend": {"sunflowerSeeds": spent}, "bonus": 8}))
     elif c0 > 0:
         eta = (c0 - seeds) / srate * 3600 if srate > 0 and c0 > seeds else None
         out.append(Goal(id=f"dave:train:{L + 1}", category="Desert",
@@ -6286,24 +6291,25 @@ def mark_levels(ctx: dict, goals: list[Goal]) -> list[Goal]:
     return goals
 
 
-def group_abyssal(goals: list[Goal]) -> list[Goal]:
+def group_abyssal(ctx: dict, goals: list[Goal]) -> list[Goal]:
     """One Treasure Room goal for Abyssal Forge (Brute Ore) + Abyssal Treasure (Gold Ore), after the shared budget
-    has set each one's levels. Done when both reach their target level."""
+    has set each one's levels. Done when both reach their target level. When only one is affordable they stay apart, so
+    no "buy now" step names the other one."""
     parts = [next((g for g in goals if g.id.startswith(f"mine:tree:{uid}:") and not (g.extra or {}).get("held") == "locked"),
                   None) for uid in ABYSSAL]
     parts = [g for g in parts if g]
-    if len(parts) < 2:
-        return goals
-    parts.sort(key=lambda g: not g.action_now)       # what you can buy now leads
     now = [g for g in parts if g.action_now]
+    if len(parts) < 2 or len(now) == 1:
+        return goals
     name = lambda g: g.title.removeprefix("Mine tree: ")
     title = "Treasure Room: " + " and ".join(name(g) + ("" if g.action_now else " (later)") for g in parts)
     detail = "Both are bought in the Treasure Room. " + " ".join(
         f"{name(g).split(' → ')[0]}: {g.detail.replace(' Bought in the Treasure Room.', '').strip()}" for g in parts)
     lead = now[0] if now else parts[0]
-    ex = dict(lead.extra or {})
+    ex = {k: v for k, v in (lead.extra or {}).items() if k not in ("level_costs", "lvl_base", "lvl_from")}
     ex["value_bonus"] = max((g.extra or {}).get("value_bonus", 0) for g in parts)
     ex["bonus"] = max((g.extra or {}).get("bonus", 0) for g in parts)
+    ex["spend"] = _sum_spend(goal_spend(ctx, g) for g in now)
     merged = Goal(id="mine:abyssal:" + ":".join(g.id.rsplit(":", 1)[1] + "-" + str((g.check or {}).get("level")) for g in parts),
                   category=lead.category, title=title, detail=detail,
                   progress=max(g.progress or 0 for g in parts),
@@ -6318,10 +6324,10 @@ POPCORN_TAB_CUR = ("popcorn", "goldenPopcorn", "echoPopcorn")
 
 
 PER_UPGRADE_KEYS = {"effectDescSrc", "level", "levels_affordable", "level_costs", "level_txt", "lvl_base", "lvl_from", "cost",
-                    "currency", "gain_h", "twig_gain", "prod_gain", "costs", "gain", "value"}
+                    "currency", "gain_h", "twig_gain", "prod_gain", "costs", "gain", "value", "level_spend", "payback_h"}
 
 
-def _merge_buys(goals: list[Goal], parts: list[Goal], gid: str, title: str, where: str,
+def _merge_buys(ctx: dict, goals: list[Goal], parts: list[Goal], gid: str, title: str, where: str,
                 name=lambda g: g.title) -> list[Goal]:
     """Replace `parts` (buy-now goals whose levels the shared budget already set) by one step, done when all are."""
     if len(parts) < 2:
@@ -6340,6 +6346,7 @@ def _merge_buys(goals: list[Goal], parts: list[Goal], gid: str, title: str, wher
     ex = {k: v for k, v in (lead.extra or {}).items() if k not in PER_UPGRADE_KEYS}
     ex["value_bonus"] = max((g.extra or {}).get("value_bonus", 0) for g in parts)
     ex["bonus"] = max((g.extra or {}).get("bonus", 0) for g in parts)
+    ex["spend"] = _sum_spend(goal_spend(ctx, g) for g in parts)
     checks = []
     for g in parts:
         ck = g.check or {}
@@ -6357,34 +6364,139 @@ def _free_buy(g: Goal) -> bool:
     return g.action_now and not ex.get("held") and not ex.get("main")
 
 
-def group_popcorn_tab(goals: list[Goal]) -> list[Goal]:
+def group_popcorn_tab(ctx: dict, goals: list[Goal]) -> list[Goal]:
     """One step per popcorn type (normal, golden, echo) for the buy-now upgrades in the game's POPCORN tab (P tree: Popcorn
     Value, Auric Silo, Golden Popcorn Value, Echo Value, Resonant Field …), by the popcorn they cost, after the shared
     budget has set each one's levels. Held ones stay separate."""
     parts = [g for g in goals if _free_buy(g) and (g.check or {}).get("kind") == "lvl_level"
              and (LVL.get((g.check or {}).get("id")) or {}).get("tree") == "P" and goal_currency(g) in POPCORN_TAB_CUR]
     for cur in POPCORN_TAB_CUR:
-        goals = _merge_buys(goals, [g for g in parts if goal_currency(g) == cur], f"ptab:{cur}",
+        goals = _merge_buys(ctx, goals, [g for g in parts if goal_currency(g) == cur], f"ptab:{cur}",
                             f"{CURRENCY_NAMES[cur]}: buy ", "the POPCORN tab")
     return goals
 
 
-def group_mine(goals: list[Goal]) -> list[Goal]:
+def group_mine(ctx: dict, goals: list[Goal]) -> list[Goal]:
     """One step for every buy-now Mine upgrade: MINE tab levels (Ore Value, Mining Power …), Mine tree nodes and the
     Treasure Room (Abyssal Forge / Abyssal Treasure). Locked and held ones stay separate."""
     is_mine = lambda g: (((g.check or {}).get("kind") == "lvl_level" and (LVL.get((g.check or {}).get("id")) or {}).get("tree") == "M")
                          or g.id.startswith(("mine:tree:", "mine:abyssal:")))
     parts = [g for g in goals if _free_buy(g) and is_mine(g)]
-    nm_ = lambda g: re.sub(r" \(later\)", "", g.title.removeprefix("Mine tree: "))
-    return _merge_buys(goals, parts, "minebuy", "Mine: buy ", "the Mine (MINE tab, Mine tree, Treasure Room)", nm_)
+    nm_ = lambda g: g.title.removeprefix("Mine tree: ")
+    out = _merge_buys(ctx, goals, parts, "minebuy", "Mine: buy ", "the Mine (MINE tab, Mine tree, Treasure Room)", nm_)
+    if sum(goal_currency(g) == "bruteOre" for g in parts) > 1:
+        for g in out:
+            if g.id.startswith("minebuy:"):
+                g.detail = "Buy just the levels listed: MAX on one upgrade can use up the Brute Ore for the others. " + g.detail
+    return out
 
 
-def group_sawmill(goals: list[Goal]) -> list[Goal]:
+def group_sawmill(ctx: dict, goals: list[Goal]) -> list[Goal]:
     """One step for every buy-now Sawmill upgrade in the Nest workshop (Forest Management, Timber Recovery, tools,
     Workbench, Precision Cutting …). Riverside buildings and locked/held ones stay separate."""
     parts = [g for g in goals if _free_buy(g) and g.id.startswith("carp:") and g.title.startswith("Sawmill: ")]
     nm_ = lambda g: g.title.removeprefix("Sawmill: ")
-    return _merge_buys(goals, parts, "sawbuy", "Sawmill: buy ", "the Sawmill (Nest workshop)", nm_)
+    return _merge_buys(ctx, goals, parts, "sawbuy", "Sawmill: buy ", "the Sawmill (Nest workshop)", nm_)
+
+
+# goals that describe other goals' purchases or aren't purchases, so their costs would count twice
+BUDGET_SKIP = ("plan:", "rebirb:", "desert:dave:", "afk:", "main:", "quest:")
+
+
+def _sum_spend(spends) -> dict:
+    out: dict[str, float] = {}
+    for s in spends:
+        for c, v in (s or {}).items():
+            out[c] = out.get(c, 0) + v
+    return out
+
+
+def _level_spends(ctx: dict, g: Goal) -> list[dict] | None:
+    """What each level a goal buys costs, as {currency: amount} per level; None when it isn't a plain level goal."""
+    ex, ck = g.extra or {}, g.check or {}
+    cur, to = goal_currency(g), ck.get("level", ck.get("value"))
+    if ex.get("level_spend") or ex.get("level_costs"):
+        per = ex.get("level_spend") or [{cur: c} for c in ex["level_costs"]]
+        return per[: int(to) - ex["lvl_from"]]
+    if ck.get("kind") == "lvl_level" and ck.get("id") in LVL:
+        lv = int(ctx["lvl"].get(ck["id"]) or 0)
+        return [{cur: level_cost(LVL[ck["id"]], j)} for j in range(lv, int(to))]
+    if _multi_sun(ck):
+        cs = [_sun_cost(UPG[ck["id"]], j) for j in range(sun_level(ctx, ck["id"]), int(to))]
+        return None if None in cs else [{cur: c} for c in cs]
+    return None
+
+
+def goal_spend(ctx: dict, g: Goal) -> dict | None:
+    """Everything a buy-now goal takes from your balances, in every currency: {currency: amount}. {} = spends nothing,
+    None = unknown (tools/audit_goals.py reports purchases like that). A purchase whose cost can't be read from its check
+    must say it in extra: "spend", or "currency" + "cost"."""
+    ex = g.extra or {}
+    if ex.get("not_spent") or ex.get("info") or (goal_currency(g) == "sunflowerSeeds" and free_seeds(ctx) and "spend" not in ex):
+        return {}
+    per = _level_spends(ctx, g)
+    if per:
+        sp = _sum_spend(per)
+    elif "spend" in ex:
+        sp = ex["spend"]
+    elif goal_currency(g) and ex.get("cost"):
+        sp = {goal_currency(g): float(ex["cost"])}
+    else:
+        return None
+    return {c: v for c, v in sp.items() if v}
+
+
+def apply_final_budget(ctx: dict, rates: dict, goals: list[Goal]) -> list[Goal]:
+    """The last word on "buy now": whatever planner a goal came from, all of them together must fit your balances in every
+    currency they cost. Goes down the list in ranking order (endless Nest twig levels that take long to pay back go after
+    the one-time buys); a goal that no longer fits is cut to fewer levels, or waits as "Next after …"."""
+    buys = [(g, goal_spend(ctx, g)) for g in goals if g.action_now and not g.id.startswith(BUDGET_SKIP)]
+    buys = [(g, sp) for g, sp in buys if sp]
+
+    def rank(x):
+        ex = x[0].extra or {}
+        return (not ex.get("budget_first"), (ex.get("payback_h") or 0) > cpm.WOOD_HOURS,
+                -(score(x[0]) - ex.get("penalty", 0) + ex.get("value_bonus", 0)))
+    have: dict[str, float] = {}
+    used: dict[str, float] = {}
+    users: dict[str, list[str]] = {}
+    unit = lambda c: CURRENCY_NAMES.get(c) or CARP_UNITS.get(c, c)
+    short = lambda x: x.split(" → ")[0].split(" (")[0].split(" — ")[0].split(": ")[-1].removeprefix("buy ")
+    for g, sp in sorted(buys, key=rank):
+        for c in sp:
+            have.setdefault(c, _budget_have(ctx, c))
+        fits = lambda s: all(used.get(c, 0) + v <= have[c] * (1 + 1e-9) for c, v in s.items())
+        name = short(g.title)
+        if not fits(sp):
+            ex, ck, per = g.extra or {}, g.check or {}, _level_spends(ctx, g)
+            k = next((j for j in range(len(per) - 1, 0, -1) if fits(_sum_spend(per[:j]))), 0) if per else 0
+            miss = [c for c, v in sp.items() if used.get(c, 0) + v > have[c]]
+            others = ", ".join(dict.fromkeys(n for c in miss for n in users.get(c, [])))
+            m = LEVELS_RE.search(g.title)
+            if per and m and len(per) > 1:              # fewer levels (one when none fits, as the next thing to save for)
+                j, to = max(1, k), int(ck.get("level", ck.get("value")))
+                cur = goal_currency(g)
+                g.title = g.title[:m.start()] + re.sub(r"lvl \d+", f"lvl {to - len(per) + j}", m.group(1), count=1) + g.title[m.end():]
+                g.check = _check_at(ck, to - len(per) + j)
+                g.detail = _relevel_txt(g.detail, [x.get(cur, 0) for x in per], j, (ex.get("level_txt") or [])[:len(per)] or None)
+                g.extra = ex = {**ex, "cost": _sum_spend(per[:j]).get(cur, 0)}
+                sp = _sum_spend(per[:j])
+            if k:
+                g.detail = g.detail.rstrip() + f" That's what fits next to {others}."
+            else:
+                miss = [c for c, v in sp.items() if used.get(c, 0) + v > have[c]]
+                etas = [eta_for(ctx, c, used.get(c, 0) + sp[c], rates) for c in miss]
+                g.action_now = False
+                g.eta_s = max(etas) if None not in etas else None
+                g.extra = {**ex, **({} if g.eta_s is not None else {"held": "after other buys"})}
+                g.detail = (f"Next after {others}: " + "; ".join(
+                    f"your {fmt(have[c])} {unit(c)} runs out on those first (this costs {fmt(sp[c])}, so you need "
+                    f"{fmt(used.get(c, 0) + sp[c] - have[c])} more after them)" for c in miss) + ". " + g.detail)
+                continue
+        for c, v in sp.items():
+            used[c] = used.get(c, 0) + v
+            users.setdefault(c, []).append(name)
+    return goals
 
 
 def apply_shared_budget(ctx: dict, rates: dict, goals: list[Goal]) -> list[Goal]:
@@ -6396,7 +6508,7 @@ def apply_shared_budget(ctx: dict, rates: dict, goals: list[Goal]) -> list[Goal]
     own = {"twigs"} | set(held_mults(ctx))
     if free_seeds(ctx):
         own.add("sunflowerSeeds")
-    skip = ("plan:", "rebirb:", "desert:dave:", "afk:", "main:", "quest:")
+    skip = BUDGET_SKIP
     groups: dict[str, list] = {}
     for g in goals:
         ex, ck = g.extra or {}, g.check or {}
@@ -6698,12 +6810,13 @@ def generate(save: dict, rates: dict, afk_hours: float | None = None, in_room: b
     goals = apply_seed_order(goals)
     goals = apply_echo_sf_first(ctx, rates, goals)
     goals = apply_shared_budget(ctx, rates, goals)
+    goals = apply_final_budget(ctx, rates, goals)
     goals = mark_levels(ctx, goals)
-    goals = group_abyssal(goals)
+    goals = group_abyssal(ctx, goals)
     goals = apply_value(ctx, goals)
-    goals = group_popcorn_tab(goals)                  # after apply_value, so each part keeps its "Gain:" text
-    goals = group_mine(goals)
-    goals = group_sawmill(goals)
+    goals = group_popcorn_tab(ctx, goals)                  # after apply_value, so each part keeps its "Gain:" text
+    goals = group_mine(ctx, goals)
+    goals = group_sawmill(ctx, goals)
     goals = apply_gardener_toggle(ctx, rates, goals)
     goals = apply_seed_spend_order(ctx, rates, goals)
     goals = apply_hook_memory(ctx, rates, goals)

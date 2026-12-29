@@ -133,11 +133,13 @@ const $ = (id) => document.getElementById(id);
 let mode = localStorage.getItem("mode") || "active", afkHours = +(localStorage.getItem("afkHours") || 7);
 let state = null, filter = "All", seenDone = new Set(JSON.parse(localStorage.getItem("seenDone") || "[]"));
 
+const UNITS = ("K M B T Qa Qi Sx Sp Oc No Dc UDc DDc TDc QaDc QiDc SxDc SpDc OcDc NoDc Vg UVg DVg TVg QaVg QiVg SxVg SpVg OcVg NoVg "
+  + "Tg UTg DTg").split(" ").map((s, i) => [Number("1e" + 3 * (i + 1)), s]).reverse();   // the game's units
 function fmt(n) {
   if (n == null || !isFinite(n)) return "?";
   const a = Math.abs(n);
-  const units = [[1e33,"Dc"],[1e30,"No"],[1e27,"Oc"],[1e24,"Sp"],[1e21,"Sx"],[1e18,"Qi"],[1e15,"Qa"],[1e12,"T"],[1e9,"B"],[1e6,"M"],[1e3,"K"]];
-  for (const [d, s] of units) if (a >= d) return (n / d).toFixed(2) + s;
+  if (a >= 1e102) return n.toExponential(2).replace("e+", "e");
+  for (const [d, s] of UNITS) if (a >= d) return (n / d).toFixed(2) + s;
   return a >= 10 ? n.toFixed(0) : (+n.toFixed(2)).toString();
 }
 function fmtEta(g) {
