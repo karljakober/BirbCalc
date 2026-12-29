@@ -210,24 +210,30 @@ def best_buffs(save: dict, s: "fm.Setup") -> dict:
             "now": score(now, active), "best": score(best, hy), "now_mults": fish_mults(s, now, active), "portal": 2 if second else 1}
 
 
+def shop_cost(key: str, level: int) -> int:
+    """Corrupted Feathers for the next level of a FEATHER_SHOP upgrade that is at `level`."""
+    return math.floor(FEATHER_SHOP[key][2] ** (level - 1))
+
+
 def upgrades(save: dict, nodes: list[dict], mults: tuple[float, float, float]) -> list[dict]:
     """Every Corrupted Feather buy open now, best first: gain in feathers per hour and survival time per feather spent.
     gain is None for tree nodes the run model doesn't cover."""
     c, st = save.get("corruption") or {}, state(save)
     base, out = run(st, mults), []
 
-    def add(name, cost, desc, new, known=True):
+    def add(name, cost, desc, new, known=True, **level):
         r = run(new, mults)
         v = math.log(max(1, r["per_hour"]) / max(1, base["per_hour"])) + math.log(r["seconds"] / base["seconds"])
-        out.append({"name": name, "cost": cost, "desc": desc, "value": v / cost if known else 0.0, "run": r if known else None})
+        out.append({"name": name, "cost": cost, "desc": desc, "value": v / cost if known else 0.0, "run": r if known else None, **level})
     modelled = {"stability", "explosive", "link", "resonance", "reflection", "containment", "feather_echo", "rift_flow",
                 "prismatic_pulse", "shard_crown", "shard_echo", "prism_crystal", "crystal_memory", "crystal_harmony"}
     for n in nodes:
         add(n["name"], n["cost"], n["description"], {**st, "nodes": st["nodes"] | {n["id"]}}, n["id"] in modelled)
     for k, (name, key, growth, mx) in FEATHER_SHOP.items():
         if c.get(key + "Unlocked") and st[k] < mx:
-            add(f"{name} lvl {st[k] + 1}/{mx}", math.floor(growth ** (st[k] - 1)),
-                "×2 portal popcorn" if k == "popcorn" else "+50% stability recovered", {**st, k: st[k] + 1})
+            add(name, shop_cost(k, st[k]),
+                "×2 portal popcorn" if k == "popcorn" else "+50% stability recovered", {**st, k: st[k] + 1},
+                key=k, level=st[k] + 1, max=mx, n=1)
     if c.get("featherReflectionUnlocked") and not st["reflection"]:
         add("Last Reflection", REFLECTION_COST, "prevents 1 collapse (+30 stability) and +10% feathers", {**st, "reflection": True})
     return sorted(out, key=lambda x: (-x["value"], x["cost"]))

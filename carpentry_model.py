@@ -63,7 +63,7 @@ SAW_DESC = {"forestry": "twig gains ×1.08 per level (×1.08^40, then +8%/level)
             "workshop": "unlocks plank production (manual first, AUTO at skill 5)",
             "bench": "larger plank batches from the same wood and +25% base XP per stage",
             "tools": "more planks and +5% base XP per level",
-            "mastery": "opens the Carpenter's Clearing (buildings, companion homes, Woodpecker Rebirbs)"}
+            "mastery": "opens the Carpenter's Clearing (buildings, companion homes)"}
 
 
 XP = [0.0]   # game Tb/Fb: XP to reach level j+1; no level cap since the Dec 25 patch
@@ -114,8 +114,7 @@ MASTERY_COST = {"twigs": 1e9, "wood": 5e3, "plank": 24e3}   # game ob
 
 # ------------------------------------------------------------------ Colony
 BUILDINGS = [  # id, name, planks (maps Fh), build-time factor (maps Ed), buildings needed, effect
-    ("house", "Carpenter's House I", 24e4, 1, [], "the Woodpecker's house (it already works from Workbench II); "
-                                                       "Woodpecker Rebirbs (up to 100, 9 milestones, Frenzy, golden trees)"),
+    ("house", "Carpenter's House I", 24e4, 1, [], "the Woodpecker's house (it already works, and Rebirbs, from Workbench II)"),
     ("yard", "Order Yard", 16e4, 3, ["house"], "four repeatable local orders, reputation and decorations; "
                                                 "starter homes (Sparrow, Seagull 1, Dave)"),
     ("house2", "Carpenter's House II", 24e5, 5, ["yard"], "Woodpecker efficiency 70% → 85%"),
@@ -199,13 +198,12 @@ class Carpentry:
             mx = len(GROVE_COST) if key == "grove" else len(plank_line) if plank_line else 1
             if lv >= mx:
                 continue
-            cost = {"twigs": 0.0, "wood": 0.0, "plank": 0.0}
-            if plank_line:
-                cost["plank"] = plank_line[lv]
-                if key == "coveredStorage":
-                    cost["wood"] = STORAGE_WOOD[lv]
-            else:
-                cost["twigs"] = GROVE_COST[lv] if key == "grove" else RIVER_TWIGS[key]
+            # every level still to buy; plank items need a Workbench level >= the level being bought
+            costs = [{"twigs": 0.0 if plank_line else GROVE_COST[l] if key == "grove" else RIVER_TWIGS[key],
+                      "wood": STORAGE_WOOD[l] if key == "coveredStorage" else 0.0,
+                      "plank": plank_line[l] if plank_line else 0.0}
+                     for l in range(lv, mx) if l == lv or not plank_line or self.workbench >= l + 1]
+            cost = costs[0]
             lock = self.gate
             if not lock:
                 if key == "pollinator" and not (self.special.get("cornfield") and self.special.get("sunflowerField")):
@@ -227,7 +225,8 @@ class Carpentry:
                     lock = "Cornfield"
                 elif plank_line and self.workbench < lv + 1:
                     lock = f"Workbench {lv + 1}"
-            out.append(dict(area="Riverside", key=key, name=name, level=lv + 1, max=mx, cost=cost, desc=desc, lock=lock,
+            out.append(dict(area="Riverside", key=key, name=name, level=lv + 1, max=mx, cost=cost, costs=costs, desc=desc,
+                            lock=lock,
                             check={"kind": "nest_at_least", "path": ["riverside", "upgrades", key], "value": lv + 1}))
         return out
 
@@ -389,6 +388,34 @@ def woodpecker_unlocked(c: "Carpentry") -> bool:
     house = next(b for b in BUILDINGS if b[0] == "house")
     return ((c.workbench >= WOODPECKER_BENCH and skill_level(_n(c.prod.get("xp"))) >= WOODPECKER_SKILL)
             or stage(_n(c.colony.get("house")), house[2]) == 3)
+
+
+# Woodpecker Rebirb (maps Zh / _h / ed / td / rd / sd): costs only its XP (the rest carries over, both skill levels stay)
+WP_REBIRB_MAX, WP_AUTO = 100, 5       # the AUTO button opens at Rebirb 5
+WP_TREE_XP, WP_LOG_XP = 5, 1
+WP_MILESTONES = {1: "Timber! (35% chance to knock down a nearby mature tree)", 3: "Double Cut (20% chance to saw two logs at once)",
+                 5: "Auto Rebirb"}
+
+
+def wp_rebirb_cost(count: int) -> int:
+    return 500 + 50 * count
+
+
+def woodpecker_rebirb(c: "Carpentry") -> dict:
+    """count, xp, auto, ready: Rebirbs the XP on hand pays for up to the one that opens AUTO."""
+    r = ((c.colony.get("woodpecker") or {}).get("rebirb")) or {}
+    count, xp = min(WP_REBIRB_MAX, int(_n(r.get("count")))), _n(r.get("xp"))
+    ready, left = 0, xp
+    while count + ready < WP_AUTO and left >= wp_rebirb_cost(count + ready):
+        left -= wp_rebirb_cost(count + ready)
+        ready += 1
+    return {"count": count, "xp": xp, "auto": r.get("auto") is True, "ready": ready, "left": left}
+
+
+def wp_total_xp(c: "Carpentry") -> float:
+    """All Rebirb XP ever earned, incl. what past Rebirbs spent (only goes up until Rebirb 100)."""
+    r = woodpecker_rebirb(c)
+    return r["xp"] + sum(wp_rebirb_cost(i) for i in range(r["count"]))
 
 
 def woodpecker_xp() -> float:

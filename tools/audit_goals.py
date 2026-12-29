@@ -25,6 +25,8 @@ def audit(save, tag=""):
         mt = re.findall(r"→ lvl (\d+)", t)
         if lvl and len(mt) == 1 and not ex.get("main") and ck.get("kind") in ("lvl_level", "sun_level") and int(mt[0]) != int(lvl):
             bad(x, f"title says lvl {mt[0]} but check is lvl {lvl}")
+        if len(re.findall(r"→ lvl \d+(?:/\d+)?(?! \(\+\d+ level)(?![\d/])", t)):
+            bad(x, "level step without '(+N levels)'")
         m = re.search(r"lvl (\d+)/(\d+)", t)
         if m and int(m.group(1)) > int(m.group(2)):
             bad(x, "title lvl over max")
@@ -40,8 +42,6 @@ def audit(save, tag=""):
             have = g.have_amount(ctx, cur)
             if x.action_now and have < cost * 0.999 and not ex.get("free") and cur in g.CURRENCY_NAMES:
                 bad(x, f"marked NOW but have {g.fmt(have)} < cost {g.fmt(cost)} {cur}")
-            if "buy" in t and "levels now" in t and not x.action_now:
-                bad(x, f"title says 'buy N levels now' but not NOW (held: {ex.get('held')})")
         if not x.action_now and re.search(r"\bnow\b", t, re.I) and not re.search(r"\bthen\b|after|later|Save", t):
             bad(x, "says 'now' but not action_now")
         # verdict says hold although affordable and no loss
