@@ -124,6 +124,8 @@ class AppState:
                 save, rev = lg[0], lg[1]
             else:
                 self.last_error = f"live save unavailable ({e}); showing save.json"
+                if not (HERE / "save.json").exists():        # first start: nothing older to show
+                    raise
                 save, rev = json.loads((HERE / "save.json").read_text(encoding="utf-8")), None
                 self.main_stuck = None
         in_room = bool(self.tracker.state.get("inRoom"))

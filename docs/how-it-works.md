@@ -5,6 +5,8 @@ Detailed notes on every part of the app: which game systems it models, the formu
 ## Reading the save
 The game writes every save twice, about once a minute: to IndexedDB and to Local Storage, each with a revision number. If the IndexedDB connection breaks mid-session, the game carries on with Local Storage only and says nothing. `birb_save.py` reads both and uses the higher revision, the same rule the game uses when it starts. The Local Storage copy reaches the disk in batches, so in that state the app can be a few minutes behind. When the main save is over 5 minutes behind the copy, the page says so and asks you to restart Birb. Files are opened so that the game can still delete or replace them during a read.
 
+**Linux.** The native build runs on WebKitGTK instead of WebView2, so its files look different. Local Storage is an SQLite file (`*.localstorage` or `localstorage.sqlite3`, table `ItemTable`, values in UTF-16) somewhere under `~/.local/share/com.birb.game`. BirbCalc reads only that one, from a temporary copy, because the game writes it on every save; the "main save is behind" notice therefore doesn't exist there. Under Proton the files are the same as on Windows. `data_dirs()` lists every place it looks (including Flatpak, Snap and Steam libraries on other drives), and `BIRB_SAVE_DIR` overrides the search on any system. This was tested on Ubuntu with save files built in WebKit's layout, not with the real Linux game.
+
 ## After a game update
 ```
 python tools/extract_assets.py "C:/Program Files (x86)/Steam/steamapps/common/Birb/birb.exe" game_assets
@@ -316,6 +318,7 @@ Hook and lure goals follow the game's gates: the previous hook (`requiredHookId`
   - **AFK mode** lists ready contracts under "Claim before sleeping". Finished contracts with a fishing or shiny buff that won't help tonight are left out, because the timer starts when you claim. Other buffs that won't help get "turn in for the reputation".
 - **Reserved fish.** Claiming takes fish from your inventory even if they're reserved for a rod/hook/upgrade. BirbCalc only counts spare copies as ready and warns otherwise.
 - **Seagulls** target fish for accepted contracts; shiny Expedition fish, which only gulls can catch, come before everything else. Offers show their daily-refresh countdown, slot limits (2, 3 at rep level 3, 4 at level 5) and the 3 h accept cooldown (it starts only when you abandon a contract).
+- **Rerolls**: when a contract slot is free, there's no accept cooldown and no offer is worth taking, it suggests a reroll: the free ones first, then the paid ones (15M/30M/60M Moneta) while they cost at most 5% of your Moneta.
 - **Reputation** goal per level; a low-priority shiny-bait pick (the fish type with the most housed species missing a shiny).
 - Active Fish Market buffs now count in the Parrot model (damage/HP added to the quest bonus, regen ×(1+v)).
 - Parrot offers and the Odd Key have no purchase path in this game build.

@@ -1,4 +1,4 @@
-"""Read Birb's live save data from its WebView2 storage (IndexedDB, or Local Storage when that copy is newer).
+"""Read Birb's live save data from its browser storage (IndexedDB, or Local Storage when that copy is newer).
 
 How the game stores saves (game version 0.12.0, saveVersion 14):
   %LOCALAPPDATA%/com.birb.game/EBWebView/Default/IndexedDB/
@@ -10,6 +10,12 @@ How the game stores saves (game version 0.12.0, saveVersion 14):
   Every save is also written to Local Storage (EBWebView/Default/Local Storage/leveldb): the same payload under the save
   key, its revision under "birb_persistence_revision:" + key. When the IndexedDB connection breaks mid-session the game
   only updates that copy and loads whichever has the higher revision, so both are read here and the newer one wins.
+
+Linux:
+  The native build uses WebKitGTK: ~/.local/share/com.birb.game, with Local Storage in SQLite files (table ItemTable, values
+  in UTF-16). Only that copy is read there, since the game writes it on every save too. With Proton the Windows
+  layout above sits in steamapps/compatdata/4364930/pfx/drive_c/users/steamuser/AppData/Local/com.birb.game.
+  BIRB_SAVE_DIR=/path/to/com.birb.game overrides the search on any system.
 
 Usage:
   python birb_save.py                 # dump the current save to save.json
@@ -28,19 +34,58 @@ import base64
 import json
 import os
 import re
+import shutil
+import sqlite3
 import struct
 import sys
+import tempfile
 import time
 from pathlib import Path
 
 XOR_KEY = b"BiRb_P0pC0rn_2024!"
-BLOB_ROOT = (
-    Path(os.environ.get("LOCALAPPDATA", ""))
-    / "com.birb.game/EBWebView/Default/IndexedDB/http_tauri.localhost_0.indexeddb.blob"
-)
-LOCAL_STORAGE = Path(os.environ.get("LOCALAPPDATA", "")) / "com.birb.game/EBWebView/Default/Local Storage/leveldb"
+APP_DIR, STEAM_APP = "com.birb.game", "4364930"
+BLOBS = "EBWebView/Default/IndexedDB/http_tauri.localhost_0.indexeddb.blob"      # inside APP_DIR (Windows and Proton)
+LEVELDB = "EBWebView/Default/Local Storage/leveldb"
 REVISION_PREFIX = "birb_persistence_revision:"
 SAVE_KEY = re.compile(r"birb_save(_.*slot_\d+)?")       # not the _steam_lineage, _last_safe... side records
+
+
+# ------------------------------------------------------------ where the save is
+def _steam_libraries(home: Path) -> list[Path]:
+    """The steamapps folders of a Linux Steam install, incl. libraries on other drives."""
+    roots = [home / p for p in (".local/share/Steam", ".steam/steam", ".steam/root",
+                                ".var/app/com.valvesoftware.Steam/.local/share/Steam", "snap/steam/common/.local/share/Steam")]
+    for r in list(roots):
+        try:
+            text = (r / "steamapps/libraryfolders.vdf").read_text(encoding="utf-8", errors="replace")
+        except OSError:
+            continue
+        roots += [Path(p) for p in re.findall(r'"path"\s+"([^"]+)"', text)]
+    return [r / "steamapps" for r in roots]
+
+
+def _search_dirs() -> list[Path]:
+    """Every folder the game's data can be in on this system."""
+    if os.environ.get("BIRB_SAVE_DIR"):
+        return [Path(os.environ["BIRB_SAVE_DIR"]).expanduser()]
+    if os.name == "nt":
+        return [Path(os.environ.get("LOCALAPPDATA", "")) / APP_DIR]
+    home = Path.home()
+    native = [Path(os.environ.get("XDG_DATA_HOME") or home / ".local/share"), home / ".local/share",
+              home / ".var/app/com.valvesoftware.Steam/.local/share", home / ".var/app/com.valvesoftware.Steam/data",
+              home / "snap/steam/common/.local/share"]
+    proton = [s / "compatdata" / STEAM_APP / "pfx/drive_c/users/steamuser/AppData/Local" for s in _steam_libraries(home)]
+    return [p / APP_DIR for p in native + proton]
+
+
+def data_dirs() -> list[Path]:
+    """The data folders that exist (each once: Steam's own folders are often links to each other)."""
+    dirs = _search_dirs()
+    found = list(dict.fromkeys(d.resolve() for d in dirs if d.is_dir()))
+    if not found:
+        raise FileNotFoundError("Birb save folder not found. Looked in: " + ", ".join(dict.fromkeys(map(str, dirs)))
+                                + ". Set BIRB_SAVE_DIR to the com.birb.game folder if it's somewhere else.")
+    return found
 
 
 # ------------------------------------------------------------ file access
@@ -262,10 +307,10 @@ def _log_entries(d: bytes):
             yield key, seq + n, put, val
 
 
-def _local_records(newer_than: dict[str, float]) -> list[dict]:
+def _local_records(folder: Path, newer_than: dict[str, float]) -> list[dict]:
     """Saves in Local Storage whose revision is above newer_than[key] (what IndexedDB has)."""
     last: dict[bytes, tuple[int, bool, bytes]] = {}
-    for f in LOCAL_STORAGE.iterdir():
+    for f in folder.iterdir():
         if f.suffix in (".ldb", ".log"):
             for k, seq, put, v in (_table_entries if f.suffix == ".ldb" else _log_entries)(_read(f)):
                 if b"birb_" in k and (k not in last or seq > last[k][0]):
@@ -274,6 +319,11 @@ def _local_records(newer_than: dict[str, float]) -> list[dict]:
     for k, (_, put, v) in last.items():
         if put and b"\0\x01" in k:                     # "_<origin>\0" + string; strings start with 0 (UTF-16) or 1 (Latin-1)
             text[k.split(b"\0\x01", 1)[1].decode("latin-1")] = v[1:].decode("latin-1" if v[:1] == b"\x01" else "utf-16-le")
+    return _text_records(text, newer_than, folder)
+
+
+def _text_records(text: dict[str, str], newer_than: dict[str, float], source: Path) -> list[dict]:
+    """The saves among Local Storage's key -> value pairs."""
     out = []
     for name, v in text.items():
         key = name.removeprefix(REVISION_PREFIX)
@@ -282,17 +332,42 @@ def _local_records(newer_than: dict[str, float]) -> list[dict]:
         rev = json.loads(v)
         if not rev.get("deleted") and rev["revision"] > newer_than.get(key, 0):
             out.append({"key": key, "updatedAt": float(rev["revision"]), "revision": float(rev["revision"]),
-                        "save": decode_payload(text[key]), "file": str(LOCAL_STORAGE)})
+                        "save": decode_payload(text[key]), "file": str(source)})
     return out
 
 
-def _newer_local(records: list[dict]) -> list[dict]:
+_WEBKIT_CACHE: dict[Path, tuple] = {}
+
+
+def _webkit_records(base: Path) -> list[dict]:
+    """Saves of the native Linux build: WebKit's Local Storage, one SQLite file per page origin."""
+    out = []
+    for db in sorted({*base.rglob("*.localstorage"), *base.rglob("localstorage.sqlite3")}):
+        parts = [p for p in (db, db.with_name(db.name + "-wal")) if p.exists()]
+        stamp = tuple((p.name, p.stat().st_mtime_ns, p.stat().st_size) for p in parts)
+        if _WEBKIT_CACHE.get(db, (None,))[0] != stamp:
+            # read a copy, so the game's own files never get locked or changed
+            with tempfile.TemporaryDirectory(prefix="birbcalc_") as tmp:
+                for p in parts:
+                    shutil.copyfile(p, Path(tmp) / p.name)
+                con = sqlite3.connect(Path(tmp) / db.name)
+                try:
+                    rows = con.execute("SELECT key, value FROM ItemTable WHERE key LIKE 'birb%'").fetchall()
+                finally:
+                    con.close()
+            text = {k: v.decode("utf-16-le") if isinstance(v, bytes) else str(v) for k, v in rows}
+            _WEBKIT_CACHE[db] = stamp, _text_records(text, {}, db)
+        out += [dict(r) for r in _WEBKIT_CACHE[db][1]]
+    return out
+
+
+def _newer_local(folder: Path, records: list[dict]) -> list[dict]:
     """records with every save replaced by its Local Storage copy when that one is newer (mainRevision = the older one)."""
     for _ in range(3):
         try:
-            local = _local_records({r["key"]: r.get("revision") or 0 for r in records})
+            local = _local_records(folder, {r["key"]: r.get("revision") or 0 for r in records})
         except FileNotFoundError:                      # the game compacted its files mid-read (or there are none)
-            if not LOCAL_STORAGE.exists():
+            if not folder.exists():
                 break
             time.sleep(0.1)
             continue
@@ -306,10 +381,8 @@ def _newer_local(records: list[dict]) -> list[dict]:
     return records
 
 
-def _blob_files() -> list[Path]:
-    if not BLOB_ROOT.exists():
-        raise FileNotFoundError(f"Birb save folder not found: {BLOB_ROOT}")
-    files = [p for p in BLOB_ROOT.rglob("*") if p.is_file()]
+def _blob_files(root: Path) -> list[Path]:
+    files = [p for p in root.rglob("*") if p.is_file()] if root.exists() else []
     return sorted(files, key=lambda p: int(p.name, 16) if _ishex(p.name) else -1, reverse=True)
 
 
@@ -321,30 +394,38 @@ def _ishex(s: str) -> bool:
         return False
 
 
+def _chromium_records(base: Path) -> list[dict]:
+    """Saves of the Windows build (also under Proton)."""
+    records, seen, last_err = [], set(), None
+    for f in _blob_files(base / BLOBS):
+        try:
+            rec = decode_blob(_read(f))
+        except (FileNotFoundError, PermissionError):
+            continue  # game replaced the file mid-read
+        except Exception as e:  # partially written file etc.
+            last_err = e
+            continue
+        if rec.get("key") in seen:
+            continue
+        seen.add(rec.get("key"))
+        rec["file"] = str(f)
+        records.append(rec)
+    records = _newer_local(base / LEVELDB, records)
+    if not records and last_err:
+        raise last_err
+    return records
+
+
 def load_records(retries: int = 5) -> list[dict]:
     """All save records currently on disk (one per save slot/key), newest first."""
     last_err: Exception | None = None
     for _ in range(retries):
-        records, seen = [], set()
-        try:
-            for f in _blob_files():
-                try:
-                    data = _read(f)
-                    rec = decode_blob(data)
-                except (FileNotFoundError, PermissionError):
-                    continue  # game replaced the file mid-read
-                except Exception as e:  # partially written file etc.
-                    last_err = e
-                    continue
-                if rec.get("key") in seen:
-                    continue
-                seen.add(rec.get("key"))
-                rec["file"] = str(f)
-                records.append(rec)
-        except FileNotFoundError:
-            if not LOCAL_STORAGE.exists():
-                raise
-        records = _newer_local(records)
+        records = []
+        for base in data_dirs():
+            try:
+                records += _chromium_records(base) if (base / "EBWebView").is_dir() else _webkit_records(base)
+            except Exception as e:  # partially written file etc.
+                last_err = e
         if records:
             records.sort(key=lambda r: r.get("updatedAt") or 0, reverse=True)
             return records
@@ -405,7 +486,7 @@ def main() -> None:
         return
 
     last = None
-    print(f"Watching {BLOB_ROOT}\nWriting {out.resolve()}  (Ctrl+C to stop)")
+    print(f"Watching {', '.join(map(str, data_dirs()))}\nWriting {out.resolve()}  (Ctrl+C to stop)")
     while True:
         try:
             rec = pick()

@@ -30,15 +30,40 @@ Hover or click a goal for the full explanation. 📌 pins it to Focus, and ✕ h
 How each suggestion is worked out is in [docs/how-it-works.md](docs/how-it-works.md).
 
 ## Setup
-You need Windows, Birb from Steam (played at least once) and Python 3.10 or newer. No extra packages are needed.
+You need Windows or Linux, Birb from Steam (played at least once) and Python 3.10 or newer. No extra packages are needed.
+
+### Windows
 
 1. Download or clone this folder anywhere.
 2. Check that `python --version` works in a terminal. If not, install Python from python.org and tick "Add Python to PATH".
 3. Double-click `BirbCalc.bat`.
 4. Open http://127.0.0.1:8765 if your browser doesn't open by itself.
 
+### Linux
+There's no batch file to run; start the Python script directly:
+
+1. Download or clone this folder anywhere.
+2. Check that `python3 --version` says 3.10 or newer. If not, install Python from your distribution's packages.
+3. Open a terminal in the folder and run `python3 birb_app.py`. Press Ctrl+C to stop it.
+4. Open http://127.0.0.1:8765 if your browser doesn't open by itself.
+
+BirbCalc looks for the save in these places, also for Steam from Flatpak or Snap, and uses the newest one:
+
+| Birb version | Save folder |
+|---|---|
+| Linux version | `~/.local/share/com.birb.game` |
+| Windows version through Proton | `<Steam library>/steamapps/compatdata/4364930/pfx/drive_c/users/steamuser/AppData/Local/com.birb.game` |
+
+If it says the save folder wasn't found, look for it with `find ~ -type d -name com.birb.game 2>/dev/null` and pass it on:
+```
+BIRB_SAVE_DIR="/path/to/com.birb.game" python3 birb_app.py
+```
+Linux support is new and hasn't been tried with the real Linux game yet. If it can't read your save, please open an issue
+with the error message and the output of `find ~/.local/share/com.birb.game`.
+
+### While it runs
 Keep the app open while you play. It measures your income as you go, so time estimates need a minute or two to appear.
-After updating the app, close its window and start `BirbCalc.bat` again.
+After updating the app, close it and start it again.
 
 Your pins, completed goals and income history are kept in `data/app_state.json`, `data/history.jsonl` and
 `data/parrot_calib.json`. Delete them to start fresh.
@@ -50,6 +75,8 @@ python tools/extract_assets.py "C:/Program Files (x86)/Steam/steamapps/common/Bi
 node tools/extract_game_data.js game_assets/assets data/game_data.json
 ```
 More on this is in [docs/how-it-works.md](docs/how-it-works.md#after-a-game-update).
+
+On Linux, use `python3` instead of `python`.
 
 | Command | What it does |
 |---|---|
