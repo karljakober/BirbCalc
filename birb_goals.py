@@ -19,6 +19,7 @@ from dataclasses import asdict, dataclass, field
 from pathlib import Path
 
 import fishing_model as fm
+import focus_model as fo
 import nest_model as nm
 import expedition_model as em
 import companions_model as cm
@@ -803,6 +804,9 @@ def gen_fishing(ctx: dict, rates: dict) -> list[Goal]:
     # 3. donate fish to aquarium
     plan = fm.aquarium_plan(s)
     safe, shiny = plan["donatable"], plan.get("shiny") or []
+    keep = roles(ctx).keep_shinies() if shiny else set()          # last copies for Portal record attempts
+    kept = [x["fish"]["name"] for x in shiny if x["fish"]["id"] in keep]
+    shiny = [x for x in shiny if x["fish"]["id"] not in keep]
     if safe or shiny:
         pts = sum(GD["aquarium"]["rarityPoints"][f["rarity"]] for f in safe) + sum(x["points"] for x in shiny)
         parts = []
@@ -817,6 +821,8 @@ def gen_fishing(ctx: dict, rates: dict) -> list[Goal]:
                 for x in shiny)
             detail += (". Pick the shiny version when you donate: it counts double and raises the aquarium's shiny "
                        "chance bonus. (A shiny can also be eaten for a long buff, but the donation is permanent.)")
+        if kept:
+            detail += f" Not listed: your last shiny {_join_and(kept)}, kept for Portal record attempts."
         out.append(Goal(id="aq:donate:" + ",".join(sorted([f["id"] for f in safe] + [x["fish"]["id"] + "*" for x in shiny])),
                         category="Aquarium", title=f"Donate {' + '.join(parts)} to the Aquarium (+{pts} pts)",
                         detail=detail, eta_s=0, action_now=True,
@@ -2760,6 +2766,18 @@ def _hybrid_slot_advice(ctx: dict, st: dict, act: dict | None, act_val) -> str:
     nv = bm.hybrid_value(new, fm.FISH) if new else None
     if not nv:
         return ""
+    ro = roles(ctx)
+    if cap >= 3 or ro.goal:          # one hybrid per goal: replace the one that isn't the best for any of them
+        keep = ro.assign(hybrids + [new])
+        mine = [r for r, x in keep.items() if x["hybrid"] is new]
+        if not mine:
+            return "Press Discard: for every goal you already have a hybrid that's at least as good."
+        spare = [h for h in hybrids if all(x["hybrid"] is not h for x in keep.values()) and not bm.is_legacy(h, fm.FISH)]
+        if not spare:
+            return "Press Discard: every hybrid you have is the best one for a goal or can't be bred again."
+        w = min(spare, key=lambda h: (h.get("id") == st.get("activeHybridId"), _hybrid_weighted(h)))
+        return (f"Press Replace on your {_pair_names(w)} hybrid ({_mults_txt(bm.hybrid_effects(w, fm.FISH))}): the new one is your "
+                f"best for {_join_and([fo.NAME[r] for r in mine])}, and that one isn't the best for anything.")
     name = lambda v: f"x{v[1]:.2f} {bm.EFFECT_NAME.get(v[0], v[0])}"
     # with 2+ slots, one slot is for an Expedition (Parrot) hybrid: compare a new hybrid only with the same role
     pool = hybrids
@@ -2986,7 +3004,7 @@ def _expedition_hybrid_goal(ctx: dict, st: dict, reserved: dict, moneta: float, 
     slot_note = (f"It replaces your Expedition hybrid (+{cur:.0%})"
                  + (", a same-buff one that can't be bred anymore, so that's permanent." if old_leg else ".")
                  if have else slot_txt)
-    boss_left = any(em.boss_clears(save).get(f, 0) == 0 for f in range(1, 10))
+    boss_left = any(em.boss_clears(save).get(f, 0) == 0 for f in range(1, 10)) or fo.goal(save) == "expedition"
     why = ("Switch to it before a boss push and back after; only the active hybrid counts and switching is free. "
            if boss_left else
            "Optional: every Floor 1–9 boss is already beaten, so this only helps if you push Floor 10 or want faster "
@@ -3014,8 +3032,208 @@ def _expedition_hybrid_goal(ctx: dict, st: dict, reserved: dict, moneta: float, 
                         **({"bonus": 8} if boss_left else {"penalty": 4, "priority": -5})})]
 
 
+def roles(ctx: dict) -> "fo.Roles":
+    """Buff and hybrid ranking per goal (focus_model), one per save."""
+    if "_roles" not in ctx:
+        ctx["_roles"] = fo.Roles(ctx["save"], ctx["setup"], _parrot_power(ctx) if (ctx["save"].get("parrot") or {}).get("unlocked") else None)
+    return ctx["_roles"]
+
+
+def _fish_id_name(i: str) -> str:
+    return ("shiny " if i.endswith("__shiny") else "") + fm.name(fm.base_id(i))
+
+
+ROLE_FOR = {"popcorn": "popcorn, feathers and seeds", "expedition": "boss fights", "portal": "Portal runs",
+            "fishing": "fishing", "mine": "the Mine"}
+ROLE_GAIN = {"popcorn": "popcorn, feather and seed buffs", "expedition": "boss health you can beat", "portal": "Portal runs",
+             "fishing": "fishing (mostly fish per hour)", "mine": "Crow damage and ore"}
+
+
+def _role_gain_txt(ctx: dict, role: str, g: float) -> str:
+    if role == "portal":
+        return f"+{g:.0%} " + ("move speed × pickup range" if roles(ctx).record else "Corrupted Feathers per hour")
+    return f"+{g:.0%} {ROLE_GAIN[role]}"
+
+
+def _role_hybrid_goal(ctx: dict, role: str, rates: dict) -> Goal | None:
+    """Breed (or FUSE) a hybrid for one goal, when you have none that comes close to the best pair you could breed."""
+    save, ro, inv = ctx["save"], roles(ctx), ctx["setup"].inventory
+    reserved = bm.reserved_fish(save, GD)
+    moneta = have_amount(ctx, "monetariaMoneta")
+    h, g = ro.best_hybrid(role)
+    free = len(ro.hybrids) < ro.slots
+    pairs = ro.pairs(role, reserved)
+    p = pairs[0] if pairs else None
+    pre, an = "breeding:role:" + role, "an" if role == "expedition" else "a"
+    switch = f"Only the active hybrid counts, and switching in the Nest is free: use it for {ROLE_FOR[role]} and switch back after. "
+    if h and h["rarity"] in bm.RARITIES and h["rarity"] != "legendary" and not (p and p["gain"] > g):
+        ids = [h["parentAId"], h["parentBId"]]                    # raise the one you keep
+        a, b = (fm.FISH.get(fm.base_id(i)) for i in ids)
+        if a and b and bm.can_pair(a, b) and all(inv.get(fm.base_id(i), 0) - reserved.get(fm.base_id(i), 0) >= 1 for i in ids):
+            dom, oth = (b, a) if h.get("dominantParentId") == ids[1] else (a, b)
+            leg = ro.hybrid_gain(role, bm.effect_mults(dom, oth, "legendary", bool(h.get("shiny"))))
+            if leg > g * 1.05:
+                cost = bm.MONETA[a["rarity"]] + bm.MONETA[b["rarity"]]
+                return Goal(id=f"{pre}:fuse:{h['id']}:{bm.lineage_score(h)}", category="Nest",
+                            title=f"Nest: breed {a['name']} + {b['name']} again and FUSE into your {fo.NAME[role]} hybrid "
+                                  f"(lineage {h.get('lineagePoints') or 0}/100)",
+                            detail=f"It's {h['rarity']} now ({_role_gain_txt(ctx, role, g)}); legendary gives {_role_gain_txt(ctx, role, leg)}. The same "
+                                   f"pair adds lineage points, and 100 raise it one rarity. Costs {fmt(cost)} Moneta (have {fmt(moneta)}) "
+                                   f"and one of each fish.",
+                            progress=min(1, moneta / cost), eta_s=eta_for(ctx, "monetariaMoneta", cost, rates), action_now=moneta >= cost,
+                            check={"kind": "breeding_busy"}, extra={"cost": cost, "currency": "monetariaMoneta", "bonus": 6})
+        return None
+    if not p or p["gain_leg"] < .03 or g >= fo.GOOD_ENOUGH * p["gain_leg"] or p["gain"] <= g:
+        return None
+    if not free and not [x for x in ro.hybrids if x is not h and not bm.is_legacy(x, fm.FISH)
+                         and all(y["hybrid"] is not x for y in ro.assign().values())] and not (h and not bm.is_legacy(h, fm.FISH)):
+        return None                                               # every slot holds a hybrid you need
+    more = _catchable_parents(ctx, reserved, set(fo.FX[role]))
+    slot = (f"You have a free hybrid slot ({len(ro.hybrids)}/{ro.slots} used). " if free else
+            "Your slots are full; when it hatches the app says which hybrid to replace. ")
+    first = _fish_first_goal(ctx, reserved, p, ro.pairs(role, reserved, more) if more else [], lambda q: 1 + q["rank"],
+                             lambda q: _role_gain_txt(ctx, role, q["gain_leg"]) + " once legendary", f"{an} {fo.NAME[role]} hybrid, ",
+                             slot + switch)
+    if first:
+        first.id = pre + first.id.removeprefix("breeding")
+        return first
+    a, b = p["a"]["fish"], p["b"]["fish"]
+    alts = "; ".join(f"{_pair_txt(q)} ({_role_gain_txt(ctx, role, q['gain_leg'])} at legendary)" for q in pairs[1:3])
+    return Goal(id=f"{pre}:start:{a['id']}:{b['id']}", category="Nest",
+                title=f"Nest: breed {an} {fo.NAME[role]} hybrid, {_pair_txt(p)} (~{_role_gain_txt(ctx, role, p['gain'])})",
+                detail=f"{slot}{switch}Fused to legendary it gives {_mults_txt(p['legendary_mults'])}, or {_role_gain_txt(ctx, role, p['gain_leg'])}. "
+                       f"Costs {fmt(p['moneta'])} Moneta (have {fmt(moneta)}) and both fish; copies kept for crafting aren't used. "
+                       f"Odds: {_odds_txt(p['odds'])}." + (f" Alternatives: {alts}." if alts else ""),
+                progress=min(1, moneta / p["moneta"]), eta_s=eta_for(ctx, "monetariaMoneta", p["moneta"], rates),
+                action_now=moneta >= p["moneta"], check={"kind": "breeding_busy"},
+                extra={"cost": p["moneta"], "currency": "monetariaMoneta", "bonus": 6})
+
+
+def _hybrid_overview(ctx: dict) -> list[Goal]:
+    """Which hybrid you keep for which goal, and what's still missing (3+ slots, or a goal is selected)."""
+    ro = roles(ctx)
+    if not ro.hybrids or ro.slots < 3 and not ro.goal:
+        return []
+    want, rows, done = ro.order()[:ro.slots], [], 0
+    reserved = bm.reserved_fish(ctx["save"], GD)
+    for r in want:
+        h, g = ro.best_hybrid(r)
+        ps = ro.pairs(r, reserved)
+        if h and (not ps or g >= fo.GOOD_ENOUGH * ps[0]["gain_leg"]):
+            done += 1
+            rows.append(f"{fo.NAME[r]}: {_pair_names(h)}, {h['rarity']} ({_mults_txt(bm.hybrid_effects(h, fm.FISH))})"
+                        + (", active now" if h is ro.active else ""))
+        elif ps:
+            rows.append(f"{fo.NAME[r]}: missing, breed {_pair_txt(ps[0])}")
+        else:
+            rows.append(f"{fo.NAME[r]}: missing, and you don't own a pair for it yet")
+    if done >= len(want):
+        return []
+    return [Goal(id=f"breeding:roles:{done}:{len(want)}", category="Nest", title=f"Nest: keep a hybrid for every goal ({done}/{len(want)})",
+                 detail=f"You have {ro.slots} hybrid slots. Only the active hybrid counts, but switching is free, so one per goal covers "
+                        "everything. " + ". ".join(rows) + ".",
+                 progress=done / len(want), eta_s=None, check={"kind": "never"}, extra={"info": True, "priority": 5})]
+
+
 def gen_breeding(ctx: dict, rates: dict) -> list[Goal]:
-    """Nest fish breeding: unlock it, keep a hybrid incubating, raise the active hybrid's lineage."""
+    """The main and Expedition hybrids (_gen_main_hybrids), then one hybrid per goal for the other slots; the selected goal's
+    hybrid comes first. One breeding at a time: the incubator only takes one pair."""
+    out = _gen_main_hybrids(ctx, rates)
+    st = bm.state(ctx["save"])
+    if not st.get("unlocked") or not breeding_ready(ctx):
+        return out
+    out += _hybrid_overview(ctx)
+    if st.get("incubation"):
+        return out
+    ro = roles(ctx)
+    busy = [g for g in out if g.id.startswith(("breeding:start", "breeding:lineage", "breeding:catch", "breeding:exp"))]
+    if ro.goal and (g := _role_hybrid_goal(ctx, ro.goal, rates)):
+        return [x for x in out if x not in busy] + [g]
+    if parrot_done(ctx["save"]):
+        busy = [g for g in busy if not g.id.startswith(PARROT_POWER_IDS)]
+    if not busy and (ro.slots >= 3 or ro.goal):
+        for r in ro.order()[:ro.slots]:
+            if r != ro.goal and (g := _role_hybrid_goal(ctx, r, rates)):
+                return out + [g]
+    return out
+
+
+def gen_focus(ctx: dict, rates: dict) -> list[Goal]:
+    """The buff set for the selected goal, and better fish to catch for it. Without a selected goal only the set for Portal
+    record attempts shows (it replaces the feather set once feathers have nothing left to buy)."""
+    ro, out = roles(ctx), []
+    role = ro.goal or ("portal" if ro.record else "")
+    if not role or not ro.open(role):
+        return out
+    k = ro.kit(role)
+    rec = role == "portal" and ro.record
+    run = role == "portal"
+    if k["gain"] > .05 and (k["eat"] or k["switch"]):
+        do = (["eat " + ", ".join(_fish_id_name(i) for i in k["eat"])] if k["eat"] else []) + (
+            [f"switch to your {_pair_names(k['hybrid'])} hybrid"] if k["switch"] else [])
+        m = ro.mults(k["fish"], True)
+        hy = bm.hybrid_effects(k["hybrid"], fm.FISH) if k["hybrid"] else {}
+        sh = [i for i in k["eat"] if i.endswith("__shiny")]
+        tot = {e: m.get(e, 1) * hy.get(e, 1) for e in {*m, *hy} if e in fo.FX[role]}
+        out.append(Goal(
+            id=f"focus:setup:{role}:" + ",".join(sorted(k["eat"])) + (":" + k["hybrid"]["id"] if k["switch"] else ""),
+            category="Portal" if run else "Fishing" if role == "fishing" else "Nest",
+            title=(("Right before a Portal II record attempt: " if rec else "Before a Portal run: ") if run else f"Set up for {fo.NAME[role]}: ") + " and ".join(do),
+            detail=f"The best set you own for {ROLE_FOR[role]}: {', '.join(_fish_id_name(i) for i in k['fish']) or 'no fish'}"
+                   + (f" with the {_pair_names(k['hybrid'])} hybrid" if k["hybrid"] else "") + f". Together: {_mults_txt(tot)}. "
+                   + ("Only popcorn, move speed and pickup range work in the portals, at half their bonus. " if run else "")
+                   + ("Your tree is finished, so this set is picked for survival time, not feathers. " if rec else "")
+                   + (f"Eat the shin{'y' if len(sh) == 1 else 'ies'} only when you're ready to play: the ×3 boost lasts "
+                      f"{fm.shiny_buff_duration_ms(ctx['setup']) / 3.6e6:.0f} h from eating. " if sh else "")
+                   + "Eating uses up one of each fish; switching hybrids is free."
+                   + (" Switch back afterwards." if run else ""),
+            eta_s=0, action_now=True, check={"kind": "never"}, extra={"info": True, "bonus": 5}))
+    if not ro.goal and not rec:
+        return out
+
+    def reach(i: str) -> dict | None:
+        fid = fm.base_id(i)
+        if i.endswith("__shiny"):
+            b = fm.best_shiny_setup(ctx["setup"], ctx["save"], fid) if (fm.FISH[fid].get("type") != "expedition") else None
+            return {"hours": b["best"]["hours"], "setup": b["best"]} if b else None
+        b, fl = _fish_setup(ctx, fid)
+        if not b or fl and floor_gate(ctx, fl):
+            return None
+        return {"hours": hm_time(ctx, fid, b, max(1, fm.reserved_count(ctx["setup"], fid) + 1 - int(ctx["setup"].inventory.get(fid, 0))))["h"], "setup": b}
+    w = ro.wish(role, reach)
+    if w:
+        names = [_fish_id_name(i) for i in w["miss"]]
+        out.append(Goal(
+            id=f"focus:fish:{role}:" + ",".join(sorted(w["miss"])), category="Fishing",
+            title=f"Catch {_join_and(names)} for a better {fo.NAME[role]} set ({_role_gain_txt(ctx, role, w['gain'])})",
+            detail=f"Then eat {', '.join(_fish_id_name(i) for i in w['fish'])} for {ROLE_FOR[role]}. "
+                   + "; ".join(f"{_fish_id_name(i)}: {gear_txt(x['setup'])}, ~{hours_txt(x['hours'])}" for i, x in w["miss"].items())
+                   + ". Times are for 90% odds (shinies: the shiny hunt's estimate).",
+            eta_s=w["hours"] * 3600, check={"kind": "bag_at_least", "counts": {i: ctx["setup"].shiny_inventory.get(fm.base_id(i), 0) + 1
+                                            if i.endswith("__shiny") else int(ctx["setup"].inventory.get(i, 0)) + 1 for i in w["miss"]}},
+            extra={"gear": [gear_item(fm.base_id(i), x["setup"], _fish_id_name(i)) for i, x in w["miss"].items()], "eta_bonus": 5}))
+    return out
+
+
+def apply_focus(ctx: dict, goals: list[Goal]) -> list[Goal]:
+    """Drop buff suggestions that contradict the selected goal's set, and rank the goal's own steps first."""
+    ro = roles(ctx)
+    if ro.record or ro.goal == "portal":
+        if any(g.id.startswith("focus:setup:portal") for g in goals) or ro.record:
+            goals = [g for g in goals if g.id != "portal:buffs"]
+    if ro.goal in ("popcorn", "expedition", "fishing"):
+        goals = [g for g in goals if not g.id.startswith("fish:eat-reel:") and g.id != "portal:buffs"]
+    if ro.goal:
+        for g in goals:
+            if g.id.startswith(("focus:", "breeding:role:" + ro.goal)):
+                g.extra = {**(g.extra or {}), "value_bonus": (g.extra or {}).get("value_bonus", 0) + 40}
+            elif g.category in fo.CATS[ro.goal] and not (g.extra or {}).get("held"):
+                g.extra = {**(g.extra or {}), "value_bonus": (g.extra or {}).get("value_bonus", 0) + 25}
+    return goals
+
+
+def _gen_main_hybrids(ctx: dict, rates: dict) -> list[Goal]:
+    """Nest fish breeding: unlock it, keep a hybrid incubating, raise the main hybrid's lineage, the Expedition hybrid."""
     save = ctx["save"]
     if not breeding_ready(ctx) or not save.get("nest"):
         return []
@@ -3042,10 +3260,10 @@ def gen_breeding(ctx: dict, rates: dict) -> list[Goal]:
 
     inc = st.get("incubation")
     act = bm.active_hybrid(save)
-    if act and bm.is_parrot_hybrid(act, fm.FISH):
-        # Expedition hybrid switched on for a boss push: plan the main (economy) hybrid as the one that counts
+    if act:
+        # an Expedition or Portal hybrid may be switched on right now: plan the main (economy) hybrid as the one that counts
         econ = [h for h in st.get("hybrids") or [] if not bm.is_parrot_hybrid(h, fm.FISH)]
-        act = max(econ, key=lambda h: bm.hybrid_score(bm.hybrid_value(h, fm.FISH)), default=act)
+        act = max(econ, key=lambda h: (_hybrid_weighted(h), h is act), default=act)
     act_val = bm.hybrid_value(act, fm.FISH) if act else None
     if inc:
         left = bm.incubation_left_s(save) or 0
@@ -3122,7 +3340,8 @@ def gen_breeding(ctx: dict, rates: dict) -> list[Goal]:
     if act and act_val and _hybrid_weighted(act) >= p["score"] * 0.98:
         return out + _expedition_hybrid_goal(ctx, st, reserved, moneta, rates)  # main hybrid is as good as it gets
     if act_val:
-        cur_txt = f" Replaces your active x{act_val[1]:.2f} {bm.EFFECT_NAME.get(act_val[0], act_val[0])} hybrid."
+        cur_txt = (" It goes in a free hybrid slot." if len(st.get("hybrids") or []) < bm.capacity(save, fm.aquarium_points(ctx["setup"])) else
+                   f" Replaces your main x{act_val[1]:.2f} {bm.EFFECT_NAME.get(act_val[0], act_val[0])} hybrid.")
     else:
         cur_txt = ""
     more = _catchable_parents(ctx, reserved)
@@ -4390,8 +4609,8 @@ def _portal_buffs_txt(ctx: dict, b: dict) -> str:
 
 def parrot_done(save: dict) -> bool:
     """From the first Portal run on, the Parrot kills most enemies in one hit and nothing in the portals uses it, so goals
-    that only make it stronger are dropped. Floors, bosses, sacrifices, Parrot Rebirbs and the Mine stay: they open things."""
-    return num((save.get("corruption") or {}).get("runs")) >= 1
+    that only make it stronger are dropped, unless you're going for Expeditions. Floors, bosses, sacrifices, Parrot Rebirbs and the Mine stay: they open things."""
+    return num((save.get("corruption") or {}).get("runs")) >= 1 and fo.goal(save) != "expedition"
 
 
 PARROT_POWER_IDS = ("forge:", "nest:sp_training:", "breeding:expedition:", "breeding:exp_fuse", "totem:deeper:",
@@ -5232,6 +5451,12 @@ def gen_market(ctx: dict, rates: dict) -> list[Goal]:
                             "note": "your Parrot doesn't need this buff any more, so it's only worth the reputation"}
         all_c = [c for c in all_c if not c["buff"].startswith("expedition_") or c["ready"] and lvl < len(mkm.REP_LEVELS)
                  and not c["ready_eats_reserved"]]
+    goal = fo.goal(save)
+    last = roles(ctx).keep_shinies()
+    for c in all_c:
+        c["fit"] = fo.CONTRACT_FIT.get(goal, {}).get(c["val"]["kind"], 1)
+        c["worth"] = c["val"]["hours"] * c["fit"]
+        c["last"] = [r["name"] for r in c["reqs"] if r["shiny"] and r["fishId"] in last]
     for c in all_c:
         bn = mkm.BUFF_NAME.get(c["buff"], c["buff"])
         reward = f"+{c['value'] * 100:.0f}% {bn} for {c['dur_h']:.1f} h, +{c['rep']} reputation"
@@ -5240,13 +5465,19 @@ def gen_market(ctx: dict, rates: dict) -> list[Goal]:
                          + (_shiny_hunt_txt(ctx, r) if r.get("shiny_plan") else
                             f" — catch on {r['where']}" if r["short_spare"] and r["where"] else "") for r in c["reqs"])
         val = c["val"]
-        hrs = val["hours"]
+        if goal and c["fit"] != 1 and val["hours"] >= .05:
+            fits = f"fits your {fo.NAME[goal]} goal" if c["fit"] > 1 else f"doesn't help your {fo.NAME[goal]} goal much"
+            val = {**val, "note": f"{val['note']} ({fits})"}
+        hrs = c["worth"]
         bonus = min(45.0, 12 * math.log2(1 + hrs))
         minor = hrs < 0.5
         cid = c["id"]
         check = {"kind": "market_gone", "id": cid}
         warn = (" Careful: claiming takes the fish from your inventory even if they're reserved for a rod/hook/upgrade — "
                 "you'd eat reserved copies.") if c["ready_eats_reserved"] else ""
+        if c["last"]:
+            warn += f" Careful: it takes your last {_join_and(c['last'])}, which you need for Portal record attempts."
+            c["ready_eats_reserved"] = True                   # never a "do it now"
         base = dict(category="Fishing", check=check, progress=_mkt_progress(c))
         if c["status"] == "accepted":
             if c["ready"]:
@@ -5256,13 +5487,15 @@ def gen_market(ctx: dict, rates: dict) -> list[Goal]:
                                              f"so wait: {val['note']}. This turns into 'claim now' once the fight is within the buff's duration.",
                                       extra={"held": "claim later", "bonus": bonus / 2}, **base))
                 elif active >= slots:
-                    run = mkm.active_buffs(save, p, boss)
+                    run = mkm.active_buffs(save, p, boss, s=s)
+                    for b in run:
+                        b["worth"] = b["hours"] * fo.CONTRACT_FIT.get(goal, {}).get(b["kind"], 1)
                     sn = val.get("short") or val["note"]
                     first = run[0] if run else None
-                    weakest = min(run, key=lambda b: b["hours"]) if run else None
+                    weakest = min(run, key=lambda b: b["worth"]) if run else None
                     running = "; ".join(f"+{b['value'] * 100:.0f}% {b['name']} ({_h(b['left_h'] * 3600)} left)" for b in run)
                     free_at = time.strftime("%H:%M", time.localtime(time.time() + first["left_h"] * 3600)) if first else "?"
-                    if weakest and val["hours"] > 1.2 * weakest["hours"] + 0.25:
+                    if weakest and hrs > 1.2 * weakest["worth"] + 0.25:
                         goals.append(Goal(id=f"market:claim:{cid}", title=f"Fish Market: claim contract now, replacing "
                                           f"+{weakest['value'] * 100:.0f}% {weakest['name']} ({reward})",
                                           detail=f"All {slots} contract-buff slots are busy ({running}). The game lets you replace one "
@@ -5287,9 +5520,9 @@ def gen_market(ctx: dict, rates: dict) -> list[Goal]:
                     if active + 1 >= slots:
                         # this claim takes the last buff slot: is another accepted contract more deserving of it?
                         rivals = [o for o in all_c if o["status"] == "accepted" and o["id"] != cid
-                                  and o["val"]["hours"] > val["hours"] and (o["ready"] or o["catch_h"] < 2)]
+                                  and o["worth"] > hrs and (o["ready"] or o["catch_h"] < 2)]
                         if rivals:
-                            r0 = max(rivals, key=lambda o: o["val"]["hours"])
+                            r0 = max(rivals, key=lambda o: o["worth"])
                             rb = mkm.BUFF_NAME.get(r0["buff"], r0["buff"])
                             no_hold += (f" Careful: this takes your last contract-buff slot ({active}/{slots} used). Your "
                                         f"+{r0['value'] * 100:.0f}% {rb} contract is worth more (~{_h(r0['val']['hours'] * 3600)} vs "
@@ -5304,9 +5537,12 @@ def gen_market(ctx: dict, rates: dict) -> list[Goal]:
                                       extra={"bonus": bonus + 5, "eta_bonus": bonus}, **base))
             else:
                 eta = c["catch_h"] * 3600 if c["catch_h"] != math.inf else None
+                poor = hrs < .5 and val["kind"] == "fish"      # e.g. more speed when you already reel at the fastest
+                if poor:
+                    warn += " The buff isn't worth fishing for; finish it only if the fish come along anyway, for the reputation."
                 goals.append(Goal(id=f"market:fish:{cid}", title=f"Fish Market: collect {fish} for your contract ({reward})",
                                   detail=f"{have}. {val['note'][:1].upper() + val['note'][1:]}." + warn,
-                                  eta_s=eta, extra={"bonus": bonus, "eta_bonus": bonus / 2,
+                                  eta_s=eta, extra={"bonus": bonus, "eta_bonus": bonus / 2, **({"penalty": 30} if poor else {}),
                                                     **({"gear": gr} if (gr := _market_gear(s, c)) else {})}, **base))
             continue
         # an offer
@@ -6106,6 +6342,7 @@ def gen_plan(ctx: dict, rates: dict, goals: list[Goal]) -> list[Goal]:
         if m is not None:
             daily_grind.append((m, g))
     # 3. fishing milestones (from the fishing/aquarium goals)
+    goals = [g for g in goals if (g.extra or {}).get("penalty", 0) < 30]      # e.g. contracts not worth fishing for
     fish = sorted([g for g in goals if g.category in ("Fishing", "Aquarium") and g.eta_s and g.eta_s > 0 and "rod" in g.title.lower() + g.id],
                   key=lambda g: g.eta_s)
     fish_any = sorted([g for g in goals if g.category in ("Fishing", "Aquarium") and g.eta_s and g.eta_s > 0], key=lambda g: g.eta_s)
@@ -6163,6 +6400,24 @@ def gen_plan(ctx: dict, rates: dict, goals: list[Goal]) -> list[Goal]:
                + (f" ({e_next[1]} needs ~{_h(e_next[0] * 3600)} of grinding)" if e_next else "") + ". Come back to the Expedition for dailies.")
     else:
         title, why = "Play: Expedition", "Nothing on the fishing side has a time estimate yet."
+    go = fo.goal(save)
+    if go and not daily_grind:                       # you said what you're pushing: lead with its next step
+        own = [g for g in goals if (g.id.startswith("focus:") or g.category in fo.CATS[go]) and not (g.extra or {}).get("held")
+               and g.id != "aq:donate"]
+        for g in own:
+            g.score = score(g) - (g.extra or {}).get("penalty", 0) + (g.extra or {}).get("value_bonus", 0)
+        waits = [g for g in own if not g.action_now and g.eta_s]
+        ready = [g for g in own if g.action_now]
+        nx_ = max(waits, key=lambda g: g.score, default=None) if go in ("fishing", "popcorn") else None
+        nx_ = nx_ or max(ready + waits, key=lambda g: (g.id.startswith("focus:"), g.score), default=None)
+        if nx_:
+            title = f"Play: {fo.NAME[go]} — {nx_.title}" + (f" in ~{_h(nx_.eta_s)}" if not nx_.action_now and nx_.eta_s else "")
+            why = f"You're going for {fo.NAME[go]}, so its steps come first."
+            if (nx_.extra or {}).get("gear"):
+                why = gear_line(nx_.extra["gear"]) + " " + why
+        else:
+            title, why = f"Play: {fo.NAME[go]}", f"You're going for {fo.NAME[go]}, and every step the app tracks for it is done or locked."
+        lines = [x for x in lines if not x.startswith(f"{fo.NAME[go]} next:")]
     out.append(Goal(id="plan:activity", category="Plan", title=title, detail=why + " " + " ".join(lines),
                     eta_s=0, action_now=True, check={"kind": "never"}, extra={"info": True}))
     return out
@@ -6202,6 +6457,9 @@ def is_done(check: dict, ctx: dict) -> bool:
         return all(i in s.in_aquarium or s.inventory.get(i, 0) > 0 for i in check["ids"])
     if k == "fish_at_least":
         return all(s.inventory.get(i, 0) >= n for i, n in check["counts"].items())
+    if k == "bag_at_least":                          # shiny and normal copies counted apart
+        return all((s.shiny_inventory.get(fm.base_id(i), 0) if i.endswith("__shiny") else s.inventory.get(i, 0)) >= n
+                   for i, n in check["counts"].items())
     if k == "aq_points":
         return fm.aquarium_points(s) >= check["value"]
     if k == "reel_mult_at_least":
@@ -6870,9 +7128,11 @@ def _locked_roadmap(ctx: dict, seen: set) -> list[Goal]:
                        extra={"penalty": 10, "held": "locked"})]
 
 
-def generate(save: dict, rates: dict, afk_hours: float | None = None, in_room: bool = False) -> list[Goal]:
+def generate(save: dict, rates: dict, afk_hours: float | None = None, in_room: bool = False, goal: str = "") -> list[Goal]:
     if in_room:
         save = {**save, rbm.IN_ROOM_KEY: True}
+    if goal:
+        save = {**save, fo.GOAL_KEY: goal}
     ctx = ctx_from_save(save)
     ctx["_rates"] = rates
     try:
@@ -6884,7 +7144,7 @@ def generate(save: dict, rates: dict, afk_hours: float | None = None, in_room: b
     except Exception:
         ctx.pop("_parrot", None)
     goals = gen_fishing(ctx, rates) + gen_manual_floor_fish(ctx) + gen_expedition(ctx, rates) + gen_sunflower(ctx, rates) + gen_levelled(ctx, rates) \
-        + gen_nest(ctx, rates) + gen_carpentry(ctx, rates) + gen_mine(ctx, rates) + gen_breeding(ctx, rates) + gen_dave(ctx, rates) + gen_cascade(ctx, rates) + gen_silo(ctx, rates) + gen_gp_mult(ctx, rates) + gen_desert(ctx, rates) + gen_forge(ctx, rates) + gen_quests(ctx, rates) + gen_sparrow(ctx, rates) + gen_seagull(ctx, rates) + gen_trophy(ctx, rates) + gen_dave_care(ctx, rates) + gen_market(ctx, rates) + gen_evolution(ctx, rates) + gen_echo(ctx, rates) + gen_portal(ctx, rates) + gen_shiny_hooks(ctx, rates) + gen_totem(ctx, rates) + gen_echo_seeds(ctx, rates)
+        + gen_nest(ctx, rates) + gen_carpentry(ctx, rates) + gen_mine(ctx, rates) + gen_breeding(ctx, rates) + gen_dave(ctx, rates) + gen_cascade(ctx, rates) + gen_silo(ctx, rates) + gen_gp_mult(ctx, rates) + gen_desert(ctx, rates) + gen_forge(ctx, rates) + gen_quests(ctx, rates) + gen_sparrow(ctx, rates) + gen_seagull(ctx, rates) + gen_trophy(ctx, rates) + gen_dave_care(ctx, rates) + gen_market(ctx, rates) + gen_evolution(ctx, rates) + gen_echo(ctx, rates) + gen_portal(ctx, rates) + gen_shiny_hooks(ctx, rates) + gen_totem(ctx, rates) + gen_echo_seeds(ctx, rates) + gen_focus(ctx, rates)
     goals += gen_coverage(ctx, rates, goals)
     goals = apply_gp_budget(ctx, goals)
     goals = apply_gp_short_farm(ctx, rates, goals)
@@ -6911,7 +7171,7 @@ def generate(save: dict, rates: dict, afk_hours: float | None = None, in_room: b
             if goal_currency(g) == "sunflowerSeeds" and not g.id.startswith(("sparrow:", "plan:"))                     and ex.get("not_spent") is not False and not ex.get("no_subsidy_note"):
                 g.detail += " Nature's Subsidy: you only need the seeds; buying doesn't spend them."
     goals = drop_parrot_power(ctx, goals)
-    goals = drop_parrot_power(ctx, goals + gen_plan(ctx, rates, goals))
+    goals = apply_focus(ctx, drop_parrot_power(ctx, goals + gen_plan(ctx, rates, goals)))
     for g in goals:
         g.score = score(g) - (g.extra or {}).get("penalty", 0) + (g.extra or {}).get("value_bonus", 0)
     by_id = {g.id: g for g in goals}

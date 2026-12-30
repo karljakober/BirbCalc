@@ -19,6 +19,7 @@ from __future__ import annotations
 import math
 import time
 
+import breeding_model as bm
 import fishing_model as fm
 import parrot_model as pm
 
@@ -135,8 +136,27 @@ def _t(h: float) -> str:
     return f"{h * 60:.0f} min" if h < 1.5 else f"{h:.1f} h"
 
 
-def buff_value(save: dict, p: pm.Parrot | None, buff: str, v: float, dur_h: float, boss: tuple | None) -> dict:
-    """Hours saved toward the main goals by one contract buff. boss = (floor, name, health) of the next boss."""
+REEL_MIN_GAIN = .12      # seagulls and Birb don't hunt fish for a speed contract that adds less than this to fish per hour
+
+
+def reel_gain(save: dict, s: fm.Setup, v: float, running: float | None = None) -> float:
+    """What +v fishing speed adds to fish per hour. Reeling can't go below 0.2 s, so with good reel fish, or another speed
+    contract running (they add up), more speed does little. running: speed bonus of the other running contracts."""
+    if running is None:
+        now = time.time() * 1000
+        lst = (market(save).get("activeContractBuffs") or {}).get("reel_speed_mult") or []
+        running = sum(float(b.get("value") or 0) for b in (lst if isinstance(lst, list) else [lst])
+                      if b and float(b.get("expiresAt") or 0) > now)
+    act = bm.active_hybrid(save)
+    base = fm.reel_mult(s) * (bm.hybrid_effects(act, fm.FISH).get("reel_speed_mult", 1) if act else 1)
+    f = lambda x: fm.cycle_seconds(s, base * (1 + max(0.0, x)))["fish_per_hour"]
+    return f(running + v) / f(running) - 1
+
+
+def buff_value(save: dict, p: pm.Parrot | None, buff: str, v: float, dur_h: float, boss: tuple | None,
+               s: fm.Setup | None = None, running: float | None = None) -> dict:
+    """Hours saved toward the main goals by one contract buff. boss = (floor, name, health) of the next boss.
+    s, running: see reel_gain."""
     out = {"hours": 0.0, "kind": "minor", "note": "", "fight_now": False}
     if buff in PARROT_STAT and p is not None and boss:
         fl, bname, hp = boss
@@ -176,8 +196,9 @@ def buff_value(save: dict, p: pm.Parrot | None, buff: str, v: float, dur_h: floa
         g = (1 - pm.COMBAT_SHARE) * v / (1 + v)
         out.update(kind="sp", hours=dur_h * g, note=f"less travel ≈ +{g * 100:.0f}% SP while farming")
     elif buff == "reel_speed_mult":
-        g = 0.7 * v / (1 + v)
-        out.update(kind="fish", hours=dur_h * g, note=f"≈ +{g * 100:.0f}% fish/hour while you fish")
+        g = reel_gain(save, s or fm.Setup.from_save(save), v, running)
+        out.update(kind="fish", hours=dur_h * g, note=f"≈ +{g * 100:.0f}% fish/hour while you fish" if g >= .005 else
+                   "no extra fish, because you already reel as fast as the game allows")
     elif buff == "fishing_luck_mult":
         g = 0.5 * v / (1 + v)
         out.update(kind="fish", hours=dur_h * g, note="more uncommon+ catches (rod fish) while you fish")
@@ -200,7 +221,7 @@ def contracts(save: dict, s: fm.Setup, p: pm.Parrot | None, boss: tuple | None) 
             reqs = [requirement_status(s, r, save) for r in c.get("requirements") or []]
             dur_h = float(rw.get("durationMs") or 0) / 3.6e6
             v = float(rw.get("value") or 0)
-            val = buff_value(save, p, str(rw.get("buffType")), v, dur_h, boss)
+            val = buff_value(save, p, str(rw.get("buffType")), v, dur_h, boss, s)
             catch_h = 0.0
             for r in reqs:
                 if r["short_spare"] > 0:
@@ -215,7 +236,8 @@ def contracts(save: dict, s: fm.Setup, p: pm.Parrot | None, boss: tuple | None) 
 
 
 
-def active_buffs(save: dict, p: pm.Parrot | None, boss: tuple | None, now_ms: float | None = None) -> list[dict]:
+def active_buffs(save: dict, p: pm.Parrot | None, boss: tuple | None, now_ms: float | None = None,
+                 s: fm.Setup | None = None) -> list[dict]:
     """Running contract buffs, each valued for its remaining time (hours saved, same scale as buff_value)."""
     now = time.time() * 1000 if now_ms is None else now_ms
     out = []
@@ -225,8 +247,10 @@ def active_buffs(save: dict, p: pm.Parrot | None, boss: tuple | None, now_ms: fl
                 continue
             left_h = (float(b["expiresAt"]) - now) / 3.6e6
             v = float(b["value"])
-            val = buff_value(save, p, typ, v, left_h, boss)
-            out.append({"type": typ, "value": v, "left_h": left_h, "hours": val["hours"],
+            others = sum(float(o.get("value") or 0) for o in (lst if isinstance(lst, list) else [lst])
+                         if o and o is not b and float(o.get("expiresAt") or 0) > now)
+            val = buff_value(save, p, typ, v, left_h, boss, s, others)
+            out.append({"type": typ, "value": v, "left_h": left_h, "hours": val["hours"], "kind": val["kind"],
                         "name": BUFF_NAME.get(typ, typ), "source": b.get("sourceContractId")})
     return sorted(out, key=lambda x: x["left_h"])
 
@@ -248,10 +272,18 @@ def shiny_bait_pick(s: fm.Setup) -> dict | None:
     return best
 
 
+def _worth_fishing(save: dict, s: fm.Setup, c: dict) -> bool:
+    """False for accepted speed contracts that would hardly add fish: nothing should hunt fish for them."""
+    rw = c.get("reward") or {}
+    return rw.get("buffType") != "reel_speed_mult" or reel_gain(save, s, float(rw.get("value") or 0)) >= REEL_MIN_GAIN
+
+
 def contract_shinies_needed(save: dict, s: fm.Setup) -> dict[str, int]:
     """Expedition fish id -> shiny copies still missing for ACCEPTED contracts. Only seagulls can catch these."""
     out: dict[str, int] = {}
     for c in market(save).get("acceptedContracts") or []:
+        if not _worth_fishing(save, s, c):
+            continue
         for r in c.get("requirements") or []:
             st = requirement_status(s, r)
             if st["shiny"] and st["short_spare"] > 0 and (fm.FISH.get(st["fishId"]) or {}).get("type") == "expedition":
@@ -263,6 +295,8 @@ def contract_fish_needed(save: dict, s: fm.Setup) -> dict[str, int]:
     """fish id -> copies still missing for ACCEPTED contracts (beyond spare copies), for the seagull planner."""
     out: dict[str, int] = {}
     for c in market(save).get("acceptedContracts") or []:
+        if not _worth_fishing(save, s, c):
+            continue
         for r in c.get("requirements") or []:
             st = requirement_status(s, r)
             if st["short_spare"] > 0 and not st["shiny"]:

@@ -122,6 +122,20 @@ It keeps banking only while the Resonance gain per hour beats what a rebirb cycl
 
 **Seagull.** Rebirb as soon as you meet the requirement (the save calls it `migrationCount`). Levels up to the requirement are cheap and the bonuses are permanent. It shows the next Rebirb milestone, an ETA from your measured Seagull XP, and Auto-Rebirb at 50 Rebirbs.
 
+## Going for: Popcorn, Expedition, Portal or Fishing
+The header's selector says what you're pushing (`focus_model.py`; stored in `data/app_state.json`, put in the save copy as `GOAL_KEY`). "Everything" is the balanced list.
+- **One number per goal** (`Roles.value`) ranks fish and hybrids:
+  - Popcorn: popcorn, Golden Popcorn, feather and seed buffs multiplied together with fixed weights (an assumption).
+  - Expedition: the strongest boss the Parrot model beats.
+  - Fishing: real fish per hour, including the game's 0.2 s minimum reel time, plus a little for XP/Moneta.
+  - Portal: Corrupted Feathers per hour from the run simulator. Once every Portal II milestone and upgrade is done (`ptm.record_mode`), only survival time is left, so it uses move speed × pickup range, which ranks sets the way `tools/portal2_sim.py` does.
+- **Set up for ...**: the best fish you own (copies kept for crafting excluded) plus the best hybrid you own. Shinies are only suggested for Portal record attempts.
+- **Catch ... for a better set**: fish you don't own that improve the set by at least 5% and take at most 100 h.
+- **Ranking**: steps in the goal's categories get +25, its own set and hybrid +40.
+- **Contracts**: a contract's value is scaled by how well it fits the goal. Speed contracts are valued by the fish per hour they really add on top of your reel fish and running contracts. Below 12% nothing hunts fish for them, seagulls included.
+- **Expedition** brings the Parrot upgrades back after the Portal (they're dropped otherwise).
+- **Portal shinies**: in record mode the last shiny copy of each fish in the Portal set isn't suggested for donating, and contracts that would take it say so. This applies whatever goal is selected.
+
 ## Fish breeding suggestions
 `breeding_model.py` ports the Nest's Lineage Lake.
 
@@ -158,6 +172,8 @@ It keeps banking only while the Resonance gain per hour beats what a rebirb cycl
 - **Don't claim yet** when the two buff different things, both are worth keeping, and you're within 100 points of 1,000 resonance. The hybrid can wait in the incubator, though that blocks the next breeding.
 
 A separate goal tracks progress to 1,000 resonance while you have a hybrid.
+
+**One hybrid per goal (3+ slots, or a goal is selected).** With all 5 slots you can keep one each for Popcorn, Portal, Fishing, Expedition and the Mine, and switch for free. The selected goal comes first, then the main hybrid, then the rest. A goal counts as covered when its hybrid gives at least 60% of what the best pair you could breed gives at legendary. When a hatched hybrid doesn't fit, the one that isn't the best for any goal is replaced; legacy hybrids are never offered.
 
 **Expedition hybrid (2nd slot).** With 2+ slots and your main hybrid as good as it gets, the app suggests breeding an Expedition hybrid for the spare slot. Switch to it before a boss push and back afterwards; switching is free.
 - Pairs are ranked by the Parrot model: the expected gain in the strongest boss you can beat, over the rarity roll and the dominant-parent coin flip. Damage and attack speed both scale DPS; HP and regen scale their own stat.

@@ -72,6 +72,14 @@ def state(save: dict) -> dict:
             "expanded": bool(c.get("runUpgradeExpansionUnlocked"))}
 
 
+def record_mode(save: dict) -> bool:
+    """Every Portal II milestone reached and nothing left to buy with Corrupted Feathers: only survival time is left to improve."""
+    c = save.get("corruption") or {}
+    return (bool(c.get("secondPortalUnlocked")) and num(c.get("wastelandMilestones")) >= len(MILESTONES2)
+            and all((c.get("nodes") or {}).get(n["id"]) is True for n in (fm.GD.get("portal") or {}).get("nodes") or [])
+            and num(c.get("featherPopcornLevel")) >= 7 and num(c.get("featherStabilityLevel")) >= 7 and num(c.get("featherReflectionLevel")) >= 2)
+
+
 def fish_mults(s: "fm.Setup", ids, hybrid: dict | None) -> tuple[float, float, float]:
     """(popcorn, speed, pickup) as a run sees them."""
     he = bm.hybrid_effects(hybrid, fm.FISH) if hybrid else {}

@@ -27,6 +27,7 @@ import artifact_opt as ao
 import expedition_model as em
 import seagull_model as sgm
 import fishing_model as fm
+import focus_model as fo
 from birb_save import load_records
 
 HERE = Path(__file__).parent
@@ -91,6 +92,11 @@ class AppState:
         self.tracker.state["inRoom"] = on
         self.tracker.save()
 
+    def set_goal(self, goal: str) -> None:
+        """What you're going for ("" = everything): the save can't tell. The next poll recomputes the goals."""
+        self.tracker.state["goal"] = goal if goal in fo.GOALS else ""
+        self.tracker.save()
+
     def snapshot(self, force: bool = False) -> dict:
         # a refresh takes a few seconds: if one is already running, answer with the last result instead of queueing
         # (queued polls made the browser drop connections)
@@ -121,7 +127,8 @@ class AppState:
                 save, rev = json.loads((HERE / "save.json").read_text(encoding="utf-8")), None
                 self.main_stuck = None
         in_room = bool(self.tracker.state.get("inRoom"))
-        key = (rev, self.afk_hours, in_room)
+        goal = self.tracker.state.get("goal") or ""
+        key = (rev, self.afk_hours, in_room, goal)
         if not force and self.cache is not None and key == self.cache_key:
             self.cache["now"] = time.time()
             self.cache["error"] = self.last_error
@@ -129,14 +136,14 @@ class AppState:
             return self.cache
         self.income.add(save, rev)
         rates = self.income.rates()
-        goals = bg.generate(save, rates, afk_hours=self.afk_hours, in_room=in_room)
+        goals = bg.generate(save, rates, afk_hours=self.afk_hours, in_room=in_room, goal=goal)
         newly = self.tracker.update(goals, save)
         self.recent_done = (newly + self.recent_done)[:20]
         s = fm.Setup.from_save(save)
         cur, best = fm.cycle_seconds(s), fm.cycle_seconds(s, fish_ids=fm.best_buff_loadout(s))
         self.cache = {
             "now": time.time(), "revision": rev, "error": self.last_error, "mainStuckSince": self.main_stuck,
-            "savedAt": (rev or 0) / 1000, "inRoom": in_room,
+            "savedAt": (rev or 0) / 1000, "inRoom": in_room, "goal": goal,
             "stats": {"evolution": save.get("evolutionCount"), "rebirbs": save.get("rebirthCount"),
                       "fishingLevel": s.level, "fishPerHour": cur["fish_per_hour"], "bestFishPerHour": best["fish_per_hour"],
                       "aquariumPoints": fm.aquarium_points(s), "fishRate": rates.get("fish"),
@@ -150,7 +157,7 @@ class AppState:
             "pinned": self.tracker.state["pinned"], "dismissed": self.tracker.state["dismissed"],
             "completed": self.tracker.state["completed"][:30], "newlyCompleted": newly,
         }
-        self._artifacts(save)
+        self._artifacts({**save, fo.GOAL_KEY: goal})
         self.cache_key = key
         return self.cache
 
@@ -205,6 +212,10 @@ class Handler(BaseHTTPRequestHandler):
         if u.path == "/api/room":
             with APP.lock:
                 APP.set_room((q.get("on") or ["0"])[0] == "1")
+            return self._json({"ok": True})
+        if u.path == "/api/goal":
+            with APP.lock:
+                APP.set_goal((q.get("set") or [""])[0])
             return self._json({"ok": True})
         gid = (q.get("id") or [""])[0]
         key = {"/api/pin": "pinned", "/api/dismiss": "dismissed"}.get(u.path)
