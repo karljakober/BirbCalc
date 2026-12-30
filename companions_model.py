@@ -2,7 +2,7 @@
 
 SPARROW
 - XP to go from level n to n+1 (_de): 40n for n <= 100, else 40*(100 + (n-100)^2).
-- Mitosis: when total XP >= req(count), count doubles (max 16, 32 with a level-3 colony home), level -> 0.
+- Mitosis: when total XP >= req(count), count doubles (max 16, 32 with the finished Sparrow home), level -> 0.
   Rebirb: at max count and total XP >= req(max): count -> 1, level -> 1, prestige +1.
   req(count) = {1:1e4, 2:1e5, 4:1e6, 8:1e7, >=16: 1e6*count} * milestone mults
   (Mitosis Rhythm x0.8 at 2 "mitoses", Loop Engine x0.85 at 5 rebirbs; milestones need Evolution II+).
@@ -33,6 +33,8 @@ from __future__ import annotations
 
 import math
 from dataclasses import dataclass, field
+
+import carpentry_model as cpm
 
 
 def _n(v) -> float:
@@ -115,9 +117,8 @@ class Sparrow:
     @classmethod
     def from_save(cls, save: dict) -> "Sparrow":
         sp = save.get("sparrow") or {}
-        homes = (((save.get("nest") or {}).get("carpentry") or {}).get("colony") or {}).get("homes") or {}
         return cls(unlocked=bool(sp.get("unlocked")), level=int(_n(sp.get("level")) or 1), xp=_n(sp.get("xp")),
-                   count=int(_n(save.get("sparrowCount")) or 1), max_count=32 if _n(homes.get("sparrow")) >= 3 else 16,
+                   count=int(_n(save.get("sparrowCount")) or 1), max_count=32 if cpm.home_done(save, "sparrow") else 16,
                    prestige=int(_n(save.get("sparrowPrestigeCount"))),
                    feed_pct=int(min(100, max(1, _n(save.get("sparrowSeedFeedRatePercent")) or 25))),
                    feeding=save.get("isFeedingSparrow") is True, draining=save.get("isDrainingSparrow") is True,

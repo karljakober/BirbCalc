@@ -23,6 +23,8 @@ from __future__ import annotations
 import math
 from dataclasses import dataclass, field
 
+import carpentry_model as cpm
+
 REBIRB_LEVEL, MAX_REBIRBS = 100, 100
 MILESTONES = [(1, "First Hop", "longer dive range"), (3, "Quick Feet", "x1.18 Dave speed"),
               (5, "Sharp Eyes", "better targeting, x1.2 golden priority"), (10, "Dave's Sons", "2 helper doves collect too"),
@@ -62,6 +64,7 @@ class Dave:
     instincts: dict = field(default_factory=lambda: {"scavenger": 0, "sweep": 0, "gilded": 0})
     auto_rebirb: bool = False
     auto_instinct: str | None = None
+    home: bool = False        # Dave's finished Nest home: x1.05 speed
 
     @classmethod
     def from_save(cls, save: dict) -> "Dave":
@@ -71,7 +74,8 @@ class Dave:
                    level=int(_n(d.get("level"))), xp=_n(d.get("xp")), rebirbs=int(_n(d.get("rebirbCount"))),
                    unspent=int(_n(d.get("unspentRebirbPoints"))), training=int(_n(d.get("seedTrainingLevel"))),
                    instincts={k: int(_n(ins.get(k))) for k in ("scavenger", "sweep", "gilded")},
-                   auto_rebirb=d.get("autoRebirbEnabled") is True, auto_instinct=d.get("autoRebirbInstinct"))
+                   auto_rebirb=d.get("autoRebirbEnabled") is True, auto_instinct=d.get("autoRebirbInstinct"),
+                   home=cpm.home_done(save, "dave"))
 
     # multipliers
     def level_mult(self, level: int | None = None) -> float:
@@ -87,7 +91,8 @@ class Dave:
     def speed_mult(self, training: int | None = None, scav: int | None = None) -> float:
         t = self.training if training is None else training
         s = self.instincts["scavenger"] if scav is None else scav
-        return (1 + 0.02 * min(50, t)) * (1 + 0.3 * s) * (1.18 if self.rebirbs >= 3 else 1) * (1.25 if self.rebirbs >= 100 else 1)
+        return (1 + 0.02 * min(50, t)) * (1 + 0.3 * s) * (1.18 if self.rebirbs >= 3 else 1) * (1.25 if self.rebirbs >= 100 else 1) \
+            * (1.05 if self.home else 1)
 
     def xp_mult(self, training: int | None = None) -> float:
         return 1 + 0.08 * max(0, self.training if training is None else training)

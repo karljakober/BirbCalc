@@ -529,7 +529,7 @@ def _sun_desc(ctx: dict, u: dict) -> str:
     return d
 
 
-BUY_N_RE = re.compile(r" \(\+\d+ levels?(?:, \d+ now)?\)")
+BUY_N_RE = re.compile(r" \(\+\d+ levels?\)")
 
 
 def buy_n(k: int) -> str:
@@ -1859,6 +1859,9 @@ def gen_carpentry(ctx: dict, rates: dict) -> list[Goal]:
     for area, items in (("Riverside", c.riverside()), ("Sawmill", c.sawmill()), ("Colony", c.colony_items())):
         if not items:
             continue
+        if area == "Colony" and not c.gate and cpm.woodpecker_unlocked(c):
+            out += _projects_goal(c, items, rates)              # one main goal instead of a step per building
+            continue
         gated = c.gate if area != "Colony" else (c.gate or (items[0]["lock"] if all(i["lock"] == items[0]["lock"] for i in items) else None))
         if area == "Sawmill" and not c.gate and not c.rl("lumberyard"):
             gated = "the Riverside Wood Workshop"
@@ -1885,16 +1888,16 @@ def gen_carpentry(ctx: dict, rates: dict) -> list[Goal]:
             out += _woodpecker_rebirb_goal(c, rates)
         for i in items:
             wp = wplan.get(i["key"]) if area == "Sawmill" and not i["lock"] else None
-            final = bool(wp) and wp["target"] > wp["from"]       # one goal up to the last level worth buying
+            final = bool(wp) and wp["target"] > wp["from"]       # there are levels worth buying
             if wp and i["key"] in ("forestry", "timber") and wp["now"] == wp["from"] \
                     and c.res.get("wood", 0) >= i["cost"]["wood"] and (not c.workshop or reserve):
                 continue    # affordable only with the wood kept for the Sawmill workshop / Reinforced planks: not now
             if wp and not final and wood_r and (twig_rate or i["key"] != "saw"):
                 continue    # at its final level: the next one costs more than it's worth at today's income
             n_now = wp["now"] - wp["from"] if final else 0
-            if final:
-                i = {**i, "level": wp["target"], "cost": wp["cost"] if n_now else wp["next"],
-                     "check": {**i["check"], "value": wp["target"]}}
+            if final:                                           # every level you can afford now, else the next one
+                to = wp["from"] + max(1, n_now)
+                i = {**i, "level": to, "cost": wp["cost"] if n_now else wp["next"], "check": {**i["check"], "value": to}}
             costs, i0 = [i["cost"]], i                          # Riverside: every level you can afford, not one at a time
             if not i["lock"] and len(i.get("costs") or []) > 1:
                 left = {**c.res, "plank": planks_free}
@@ -1926,8 +1929,6 @@ def gen_carpentry(ctx: dict, rates: dict) -> list[Goal]:
                 title = f"{_carp_shop(area, i)}: {i['name']}{lvl}"
             wtxt = ""
             if wp:
-                if n_now:
-                    title += f" (+{n_now} now)"
                 wr = rates.get("wood") or 0
                 hrs = f"{cpm.WOOD_HOURS:g} h of "
                 if i["key"] == "tools":
@@ -2011,6 +2012,92 @@ def gen_carpentry(ctx: dict, rates: dict) -> list[Goal]:
                                    **({"budget_first": True} if first else {}),
                                    **({"penalty": 10, "held": "locked"} if i["lock"] else {"bonus": bonus})}))
     return out
+
+
+def _projects_road(c: "cpm.Carpentry") -> tuple[str, bool]:
+    """(next step towards opening the Nest projects, doable now): Workbench III, all tool tiers, Advanced Sawmill."""
+    items = {i["key"]: i for i in c.sawmill() if i["key"] in ("bench", "tools", "mastery")}
+    nm_ = lambda i: (f"Workbench {i['level']}" if i["key"] == "bench" else f"Sawmill tools tier {i['level']}"
+                     if i["key"] == "tools" else i["name"])
+    nxt = next((items[k] for k in ("bench", "tools", "mastery") if k in items and not items[k]["lock"]), None)
+    if nxt:
+        miss = c.short_of(nxt["cost"])
+        if not miss:
+            return f"buy {nm_(nxt)}", True
+        return f"get " + ", ".join(f"{fmt(v)} more {CARP_UNITS[k]}" for k, v in miss.items()) + f" for {nm_(nxt)}", False
+    skill = (cpm.BENCH[c.workbench - 1][0] if c.workbench <= len(cpm.BENCH) else
+             cpm.TOOLS[c.tools][0] if c.tools < len(cpm.TOOLS) else cpm.MASTERY_SKILL)
+    if c.workbench <= len(cpm.BENCH) and c.tools < len(cpm.TOOLS):
+        skill = min(skill, cpm.TOOLS[c.tools][0]) if cpm.TOOLS[c.tools][1] <= c.workbench else skill
+    return f"saw planks to Sawmill skill {skill} (now {c.skill})", c.res.get("wood", 0) >= 1
+
+
+def _projects_goal(c: "cpm.Carpentry", items: list[dict], rates: dict) -> list[Goal]:
+    """Main goal: the Nest projects (Carpenter's Clearing buildings and companion homes, paid in planks). First the road
+    that opens them, then every stage you can start now, cheapest project first: projects build side by side, each one
+    stage at a time, and the planks go when a stage starts."""
+    pre, path = "Main goal: Nest projects — ", ["carpentry", "colony"]
+    nm_ = lambda i: f"{i['name']} (stage {i['level']}/3)"
+    owed = lambda i: i["total"] - max(i["paid"], (i["building"] or {}).get("paid_to", 0))
+    items = sorted(items, key=lambda i: i["total"])
+    planks, left = c.res.get("plank", 0), sum(owed(i) for i in items)
+    n_all, rate = len(cpm.BUILDINGS) + len(cpm.HOMES), rates.get("plank") or 0
+    total = sum(b[2] for b in cpm.BUILDINGS) + sum(h[1] for h in cpm.HOMES)
+    lines = "; ".join(f"{i['name']} – {i['desc']} ({fmt(owed(i))} planks left)" for i in items)
+    ppw, wood = cpm.planks_per_wood(c), c.res.get("wood", 0)
+    ex = {"main": True, "bonus": 25, "eta_bonus": 20}
+    if not c.colony.get("unlocked") and (c.workbench < 3 or c.tools < len(cpm.TOOLS) or not c.mastery):
+        step, ok = _projects_road(c)
+        done = [f"Workbench III ({'done' if c.workbench >= 3 else f'now {c.workbench}'})",
+                f"tools {len(cpm.TOOLS)}/{len(cpm.TOOLS)} (now {c.tools})", "the Advanced Sawmill"]
+        return [Goal(id=f"carp:projects:road:{c.workbench}:{c.tools}:{c.skill}", category="Main", title=pre + step,
+                     detail=f"The projects open with {', '.join(done[:2])} and {done[2]}. The steps themselves are bought in the "
+                            f"Sawmill. Once open: {lines}.",
+                     progress=(min(3, c.workbench) + c.tools) / (4 + len(cpm.TOOLS)), eta_s=None, action_now=ok,
+                     check={"kind": "nest_flag", "path": ["carpentry", "production", "advancedSawmillUnlocked"]},
+                     extra={**ex, "not_spent": True})]
+    busy = [i for i in items if i["building"]]
+    free = [i for i in items if not i["building"] and not i["lock"]]
+    start, spent = [], 0.0
+    for i in free:
+        if spent + i["cost"]["plank"] <= planks:
+            start.append(i)
+            spent += i["cost"]["plank"]
+    mins = lambda i: f"{_h(i['building']['left_s'])} left" if i["building"]["left_s"] > 0 else "done: visit the Nest to finish it"
+    busy_txt = "Building: " + ", ".join(f"{nm_(i)}, {mins(i)}" for i in busy) + ". " if busy else ""
+    eta, tag, ready = 0.0, "start", bool(start)
+    if start:
+        title = "start " + " and ".join(filter(None, [", ".join(nm_(i) for i in start[:-1]), nm_(start[-1])]))
+        how = (f"Costs {fmt(spent)} planks (have {fmt(planks)}): "
+               + ", ".join(f"{i['name']} {fmt(i['cost']['plank'])}" for i in start) + ". ")
+        checks, pay = start, spent
+    elif busy:
+        first = min(busy, key=lambda i: i["building"]["left_s"])
+        tag, eta, checks, pay = "wait", first["building"]["left_s"], [first], 0.0
+        ready = eta <= 0
+        title, how = f"visit the Nest to finish {nm_(first)}" if ready else f"{nm_(first)} is being built", ""
+    else:
+        first = free[0]
+        need = first["cost"]["plank"] - planks
+        tag, checks, pay = "save", [first], first["cost"]["plank"]
+        eta = need / rate * 3600 if rate else None
+        title = f"saw {fmt(need)} more planks for {nm_(first)}"
+        how = f"Costs {fmt(pay)} planks (have {fmt(planks)}). "
+    saw = max(0.0, left - planks)
+    saw_txt = "" if not saw else (
+        f" You still have to saw {fmt(saw)} planks: ~{fmt(saw / ppw)} wood at {ppw:.0f} planks each (have {fmt(wood)} wood). "
+        + ("You have enough wood, so set the Woodpecker to sawing. " if wood >= saw / ppw
+           and (c.colony.get("woodpecker") or {}).get("task") == "woodcutting" else "")
+        + f"The Woodpecker saws at least {fmt(3600 * cpm.woodpecker_boards_s(c) * ppw)} planks/h, AUTO ~{fmt(3600 / cpm.AUTO_SAW_S * ppw)}/h while you stand in the workshop room"
+        + (f"; you've been making {fmt(rate)}/h." if rate else "."))
+    return [Goal(id=f"carp:projects:{tag}:" + "-".join(f"{i['key']}{i['level']}" for i in checks), category="Main",
+                 title=pre + title,
+                 detail=(f"{busy_txt}{how}Start stages in the Nest shop's PROJECTS tab. Projects build side by side, one stage of each at a "
+                         f"time, and helping at the site halves the time. Cheapest first. {n_all - len(items)}/{n_all} projects done, "
+                         f"{fmt(left)} planks left for the rest.{saw_txt} Still to build: {lines}."),
+                 progress=max(0.0, min(1.0, 1 - left / total)), eta_s=eta, action_now=ready,
+                 check={"kind": "all", "checks": [i["check"] for i in checks]},
+                 extra={**ex, "cost": pay, "currency": "plank", "spend": {"plank": pay}})]
 
 
 def _woodpecker_rebirb_goal(c: "cpm.Carpentry", rates: dict) -> list[Goal]:
@@ -6257,7 +6344,7 @@ def _multi_sun(ck: dict) -> bool:
 ABYSSAL = ("d_mine_abyssal_forge", "d_mine_abyssal_treasure")   # the two levelled Treasure Room nodes
 
 
-LEVELS_RE = re.compile(r"( → lvl (\d+)(?:/\d+)?)(?: \(\+\d+ levels?\))?(?: \(\+(\d+) now\))?")
+LEVELS_RE = re.compile(r"( → lvl (\d+)(?:/\d+)?)(?: \(\+\d+ levels?\))?")
 
 
 def _level_now(ctx: dict, ck: dict) -> int | None:
@@ -6276,18 +6363,16 @@ def _level_now(ctx: dict, ck: dict) -> int | None:
 
 def mark_levels(ctx: dict, goals: list[Goal]) -> list[Goal]:
     """'→ lvl 301 (+3 levels)' on every upgrade with levels, once the budgets have set the levels, so each step (also
-    inside a merged one) says how many levels it buys. Sawmill goals run to a final level that may be further than you
-    can afford today: '(+10 levels, 8 now)'."""
+    inside a merged one) says how many levels it buys."""
     for g in goals:
         found = list(LEVELS_RE.finditer(g.title))
         lv = _level_now(ctx, g.check or {}) if len(found) == 1 else None
         if lv is None:
             continue
         m = found[0]
-        n, now = int(m.group(2)) - lv, int(m.group(3) or 0) if g.action_now else 0
+        n = int(m.group(2)) - lv
         if n > 0:
-            part = f" (+{n} levels, {now} now)" if 0 < now < n else buy_n(n)
-            g.title = g.title[:m.start()] + m.group(1) + part + g.title[m.end():]
+            g.title = g.title[:m.start()] + m.group(1) + buy_n(n) + g.title[m.end():]
     return goals
 
 

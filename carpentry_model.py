@@ -16,6 +16,7 @@ planks in three stages (30% / 70% / 100%); each stage is then built over time (h
 from __future__ import annotations
 
 import math
+import time
 
 # ------------------------------------------------------------------ Riverside
 RIVERSIDE = [  # id, name, description
@@ -115,23 +116,23 @@ MASTERY_COST = {"twigs": 1e9, "wood": 5e3, "plank": 24e3}   # game ob
 # ------------------------------------------------------------------ Colony
 BUILDINGS = [  # id, name, planks (maps Fh), build-time factor (maps Ed), buildings needed, effect
     ("house", "Carpenter's House I", 24e4, 1, [], "the Woodpecker's house (it already works, and Rebirbs, from Workbench II)"),
-    ("yard", "Order Yard", 16e4, 3, ["house"], "four repeatable local orders, reputation and decorations; "
-                                                "starter homes (Sparrow, Seagull 1, Dave)"),
+    ("yard", "Order Yard", 16e4, 3, ["house"], "opens the starter homes (Sparrow, Seagull 1, Dave), "
+                                                "Carpenter's House II and Architect's Studio"),
     ("house2", "Carpenter's House II", 24e5, 5, ["yard"], "Woodpecker efficiency 70% → 85%"),
     ("atelier", "Architect's Studio", 16e5, 5, ["yard"], "unlocks the Construction Dock and the Seagull 2 / Parrot homes"),
     ("dock", "Construction Dock", 72e5, 5, ["atelier"], "+1 hybrid slot at stage 1/3 and another when complete; Seagull 3 / Crow homes; "
                                                     "a fishing spot on the dock (the Nest River banks and bridge are fishable without it)"),
     ("house3", "Carpenter's House III", 144e5, 5, ["house2", "dock"], "Woodpecker efficiency → 100%"),
-    ("pavilion", "Colony Pavilion", 4e7, 10, ["house3"], "unlocks Legacy projects (up to 50; each raises plank yield)"),
+    ("pavilion", "Colony Pavilion", 4e7, 10, ["house3"], "unlocks Legacy projects (50 levels, up to +20% planks)"),
 ]
 BUILD_MIN = [1, 3, 6]   # maps Dd: minutes per stage x the building's factor (homes: x3)
 HOMES = [  # companion, planks, building, (unused), bonus
-    ("sparrow", 32e4, "yard", 1, "+10% Sparrow XP from seeds & popcorn; mitosis cap 16 → 32 sparrows"),
-    ("seagull1", 48e4, "yard", 1, "+25% fishing speed for Seagull 1"),
+    ("sparrow", 32e4, "yard", 1, "mitosis cap 16 → 32 sparrows"),
+    ("seagull1", 48e4, "yard", 1, "+25% fishing speed for Seagull 1, and it can fish the Nest River"),
     ("dave", 64e4, "yard", 1, "+5% Dave movement speed"),
-    ("seagull2", 96e4, "atelier", 3, "+25% fishing speed for Seagull 2"),
+    ("seagull2", 96e4, "atelier", 3, "+25% fishing speed for Seagull 2, and it can fish the Nest River"),
     ("parrot", 16e5, "atelier", 3, "+10% Parrot XP"),
-    ("seagull3", 24e5, "dock", 5, "+50% fishing speed for Seagull 3"),
+    ("seagull3", 24e5, "dock", 5, "+50% fishing speed for Seagull 3, and it can fish the Nest River"),
     ("crow", 32e5, "dock", 5, "+10% Crow XP"),
 ]
 STAGES = [0.3, 0.7, 1.0]
@@ -146,6 +147,13 @@ def _n(v) -> float:
 
 def stage(paid: float, total: float) -> int:
     return 3 if paid >= total else 2 if paid >= 0.7 * total else 1 if paid >= 0.3 * total else 0
+
+
+def home_done(save: dict, companion: str) -> bool:
+    """A companion home gives its bonus only once all 3 stages are built (maps Sd/Nd/Cd: stage 3). The save holds the
+    planks paid, not the stage."""
+    homes = (((save.get("nest") or {}).get("carpentry") or {}).get("colony") or {}).get("homes") or {}
+    return _n(homes.get(companion)) >= next(h[1] for h in HOMES if h[0] == companion)
 
 
 class Carpentry:
@@ -279,6 +287,15 @@ class Carpentry:
         return out
 
     # -------------------------------------------------------------- colony
+    def construction(self, key: str) -> dict | None:
+        """The stage of a project being built now (maps Hd/Od): its planks are already spent and count as paid once it's
+        done. key: a building id or home_<companion>. left_s = 0: finishes on your next visit to the Nest."""
+        b = (self.colony.get("constructions") or {}).get(key.replace("home_", "home-"))
+        if not b or not _n(b.get("targetPaid")):
+            return None
+        gone = max(0.0, time.time() * 1000 - _n(b.get("startedAt"))) + _n(b.get("assistedMs"))
+        return {"paid_to": _n(b["targetPaid"]), "left_s": max(0.0, _n(b.get("durationMs")) - gone) / 1000}
+
     def colony_items(self) -> list[dict]:
         out = []
         gate = self.gate
@@ -304,7 +321,7 @@ class Carpentry:
             out.append(dict(area="Colony", key=b, name=name, level=STAGES.index(nxt) + 1, max=3,
                             cost={"twigs": 0, "wood": 0, "plank": nxt * cost - paid},
                             desc=f"{desc} (stage builds in {BUILD_MIN[STAGES.index(nxt)] * tf} min, half if you help)", lock=lock,
-                            total=cost, paid=paid,
+                            total=cost, paid=paid, building=self.construction(b),
                             check={"kind": "nest_at_least", "path": ["carpentry", "colony", b], "value": nxt * cost}))
         homes = self.colony.get("homes") or {}
         for c, cost, bld, _, desc in HOMES:
@@ -318,7 +335,7 @@ class Carpentry:
             out.append(dict(area="Colony", key=f"home_{c}", name=f"Home: {c.replace('seagull', 'Seagull ').title()}",
                             level=STAGES.index(nxt) + 1, max=3, cost={"twigs": 0, "wood": 0, "plank": nxt * cost - paid},
                             desc=desc + " (permanent, kept after Evolution; bonus when complete)", lock=lock,
-                            total=cost, paid=paid,
+                            total=cost, paid=paid, building=self.construction(f"home_{c}"),
                             check={"kind": "nest_at_least", "path": ["carpentry", "colony", "homes", c], "value": nxt * cost}))
         return out
 
@@ -337,10 +354,27 @@ def cult_quad_evo(nest: dict) -> bool:
 
 
 def planks_per_wood(c: "Carpentry") -> float:
-    """Game wb (one plank batch = 1 wood): min(3, workbench) x (1 + 0.1 x Precision Cutting) x 2.5^(tools/5)
-    (the colony's legacy / Woodpecker sawing bonuses and the tiny skill-100+ bonus are left out)."""
+    """Game wb x WE (one plank batch = 1 wood): min(3, workbench) x (1 + 0.1 x Precision Cutting) x 2.5^(tools/5)
+    x planks_bonus. The same for your own sawing, AUTO and the Woodpecker."""
     return (min(3, max(1, c.workbench)) * (1 + 0.1 * int(_n(c.up.get("saw"))))
-            * 2.5 ** (min(len(TOOLS), c.tools) / 5))
+            * 2.5 ** (min(len(TOOLS), c.tools) / 5)) * planks_bonus(c)
+
+
+def planks_bonus(c: "Carpentry") -> float:
+    """Plank yield from the Woodpecker's sawing level (sqrt(level), level s needs 25 s XP more), its Rebirbs (+0.25%
+    each), Legacy projects (+1% each to 10, then +0.25%) and Sawmill skill 100+ (maps pd/td/Kd, game yb)."""
+    wp = c.colony.get("woodpecker") or {}
+    lvl = max(1, math.floor((1 + math.sqrt(1 + 8 * max(0.0, _n(wp.get("sawingXp"))) / 25)) / 2))
+    leg = min(50.0, _n((c.colony.get("legacy") or {}).get("completed")))
+    over = max(0, c.skill - 99)
+    return (math.sqrt(lvl) * (1 + 0.0025 * _n((wp.get("rebirb") or {}).get("count")))
+            * (1 + (min(leg, 10) + max(0.0, leg - 10) / 4) / 100) * (1 + 0.2 * over / (over + 1999)))
+
+
+def woodpecker_boards_s(c: "Carpentry") -> float:
+    """Boards per second of a sawing Woodpecker before its Rebirb talents (0.5 x maps sg: House I / II / III)."""
+    done = lambda k: stage(_n(c.colony.get(k)), next(b[2] for b in BUILDINGS if b[0] == k)) == 3
+    return 0.5 * (1.0 if done("house3") else 0.85 if done("house2") else 0.7 if done("house") else 0.3)
 
 
 AUTO_SAW_S = 1.0   # game OE: AUTO saws one board (1 wood) per second, only while you're in the Carpentry workshop room,
@@ -477,7 +511,7 @@ def woodpecker_road(c: "Carpentry") -> dict | None:
         else:
             tools += 1
             steps.append(f"tool tier {tools}")
-    ppw = min(3, bench) * (1 + 0.1 * saw) * 2.5 ** (min(len(TOOLS), tools) / 5)
+    ppw = min(3, bench) * (1 + 0.1 * saw) * 2.5 ** (min(len(TOOLS), tools) / 5) * planks_bonus(c)
     return {"boards": boards, "planks_now_ppw": planks_per_wood(c), "final_ppw": ppw, "twigs": twigs,
             "wood_items": wood_items, "steps": steps, "skill": c.skill}
 

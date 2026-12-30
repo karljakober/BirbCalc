@@ -6,7 +6,7 @@ A local helper for the Steam game **Birb**. It reads your live save and the game
 checklist of what to do next: what to buy, catch, breed or farm, in what order, and how long each step takes.
 Goals tick off by themselves when the game saves.
 
-![BirbCalc: main goals, do-now and next-up checklist with seagull, artifact, boss and status panels](docs/screenshot.png)
+![BirbCalc: main goals, do-now and next-up checklist with seagull, aquarium, boss and status panels](docs/screenshot.png)
 
 Everything runs on your PC. The app only reads the game's files and never changes your save.
 
