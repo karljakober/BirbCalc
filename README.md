@@ -58,8 +58,9 @@ If it says the save folder wasn't found, look for it with `find ~ -type d -name 
 ```
 BIRB_SAVE_DIR="/path/to/com.birb.game" python3 birb_app.py
 ```
-Linux support is new and hasn't been tried with the real Linux game yet. If it can't read your save, please open an issue
-with the error message and the output of `find ~/.local/share/com.birb.game`.
+Linux support is new and hasn't been tried with the real Linux game yet. If it can't read your save, run
+`python3 save_report.py` while Birb is open and open an issue with the `birbcalc_report.txt` it writes. The report lists
+where the game keeps its files and why reading them failed, without your account ID or user name.
 
 ### While it runs
 Keep the app open while you play. It measures your income as you go, so time estimates need a minute or two to appear.
@@ -81,6 +82,7 @@ On Linux, use `python3` instead of `python`.
 | Command | What it does |
 |---|---|
 | `python birb_save.py [--watch]` | Decode the live save to `save.json` |
+| `python save_report.py` | Write `birbcalc_report.txt`: where the save is and whether it can be read |
 | `python birb_goals.py` | Print the goal list in the terminal |
 | `python fishing_model.py status\|reel\|buffs\|aquarium\|target <fish>` | Fishing calculator |
 | `python -X utf8 tools/audit_goals.py [save.json]` | Check the goal list for mistakes |
