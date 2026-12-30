@@ -1339,7 +1339,74 @@ def gen_expedition(ctx: dict, rates: dict) -> list[Goal]:
                             eta_s=None if hrs is None else hrs * 3600,
                             check={"kind": "sac_at_least", "value": m["threshold"]},
                             extra={"bonus": bonus, "eta_bonus": bonus, "sac_value": val}))
-    out += gen_expedition_progress(ctx, rates)
+    out += gen_expedition_progress(ctx, rates) + _mythic_goals(ctx, rates)
+    return out
+
+
+MYTHIC_AURA = "Mythic Spirit Aura"
+# game MYTHIC SACRIFICE: (SP, Mythic Aura, what it gives); opens at sacrifice milestone XVIII + Parrot Rebirb III
+MYTHIC_STAGES = [(2e15, 1200, "Parrot damage and HP +20% for good"),
+                 (4e15, 3600, "opens the Mythic relic slot and Mythic Chests"),
+                 (8e15, 9000, "awakens the relics: doubles their stat bonuses")]
+RELIC_ORDER = ["Heart of the Veil", "Watcher's Oath"]           # Mythic Chests give them in turn (game relicDrops)
+MYTHIC_CHEST_KILLS, MYTHIC_BOSS_KILLS = 12, 4                    # night elites on Floor 10; a boss counts as 4
+
+
+def mythic_aura_held(save: dict) -> int:
+    return sum(int(it.get("count") or 1) for it in (save.get("parrot") or {}).get("artifactInventory") or []
+               if it.get("name") == MYTHIC_AURA)
+
+
+def _mythic_goals(ctx: dict, rates: dict) -> list[Goal]:
+    """The next Mythic Sacrifice stage, and Mythic Chests while one of the two relics is missing (more copies of a relic do
+    nothing: relics only get stronger through infusion)."""
+    save, exp = ctx["save"], em.exp_state(ctx["save"])
+    sac = (save.get("__expeditionPersistent") or {}).get("sacrifice") or exp.get("sacrifice") or {}
+    if em.parrot_rebirbs(save) < 3 or num(sac.get("skillPointsSacrificed")) < GD["sacrificeMilestones"][-1]["threshold"]:
+        return []
+    ms, out = exp.get("mythicSacrifice") or {}, []
+    lv = int(num(ms.get("level")))
+    if lv < len(MYTHIC_STAGES):
+        sp_all, aura_all, gives = MYTHIC_STAGES[lv]
+        paid = ((ms.get("contributions") or []) + [None] * 3)[lv] or {}
+        sp_need, aura_need = max(0, sp_all - num(paid.get("skillPoints"))), max(0, aura_all - num(paid.get("aura")))
+        sp, aura = num((save.get("parrot") or {}).get("skillPoints")), mythic_aura_held(save)
+        ok, r = sp >= sp_need and aura >= aura_need, sp_rate_h(rates)
+        hrs = 0.0 if ok else (sp_need - sp) / r if aura >= aura_need and r > 0 else None
+        out.append(Goal(id=f"mythic:sacrifice:{lv + 1}", category="Expedition",
+                        title=f"Mythic Sacrifice {'I' * (lv + 1)}: {gives}",
+                        detail=f"Still needs {fmt(sp_need)} SP (you hold {fmt(sp)}) and {fmt(aura_need)} Mythic Aura (you hold "
+                               f"{fmt(aura)}). Mythic Aura drops on Floor 10 from Parrot Rebirb III on, or refine 50 Legendary "
+                               f"Aura into 1.",
+                        progress=min(1.0, sp / sp_need if sp_need else 1.0, aura / aura_need if aura_need else 1.0),
+                        action_now=ok, eta_s=None if hrs is None else hrs * 3600,
+                        check={"kind": "path_at_least", "path": ["expedition", "mythicSacrifice", "level"], "value": lv + 1},
+                        extra={"bonus": 20, "eta_bonus": 10, "priority": 25, "spend": {"parrot_sp": sp_need, MYTHIC_AURA: aura_need}}))
+    if lv < 2:
+        return out
+    owned = {it.get("name") for it in (save.get("parrot") or {}).get("artifactInventory") or []}
+    missing = [n for n in RELIC_ORDER if n not in owned]
+    if not missing:
+        return out
+    opened = int(num(ms.get("relicDrops")))
+    want = min(missing, key=lambda n: (RELIC_ORDER.index(n) - opened) % 2)
+    chests = (RELIC_ORDER.index(want) - opened) % 2 + 1
+    held = int(num((exp.get("equipmentChests") or {}).get("mythic")))
+    turn = f"Mythic Chests give {_join_and(RELIC_ORDER)} in turn; {want} is in your {'next' if chests == 1 else 'second'} one."
+    done = {"kind": "relic_owned", "name": want}
+    if held >= chests:
+        out.append(Goal(id=f"mythic:open:{want}", category="Expedition",
+                        title=f"Open {chests} Mythic Chest{'s' if chests > 1 else ''} for {want}",
+                        detail=f"You have {held} unopened. {turn} Then put it in the relic slot and infuse it with Mythic Aura.",
+                        progress=1.0, eta_s=0.0, action_now=True, check=done, extra={"bonus": 20, "spend": {}}))
+    else:
+        have = num(ms.get("eliteKills"))
+        total = (chests - held) * MYTHIC_CHEST_KILLS
+        out.append(Goal(id=f"mythic:farm:{want}", category="Expedition",
+                        title=f"Beat {total - have:.0f} night elites on Floor 10 for a Mythic Chest ({want})",
+                        detail=f"Every {MYTHIC_CHEST_KILLS} elites in the Vigil Woods at night give a Mythic Chest; a boss counts as "
+                               f"{MYTHIC_BOSS_KILLS}. {turn}",
+                        progress=min(1.0, have / total), check=done, extra={"priority": 30}))
     return out
 
 
@@ -4613,7 +4680,7 @@ def parrot_done(save: dict) -> bool:
     return num((save.get("corruption") or {}).get("runs")) >= 1 and fo.goal(save) != "expedition"
 
 
-PARROT_POWER_IDS = ("forge:", "nest:sp_training:", "breeding:expedition:", "breeding:exp_fuse", "totem:deeper:",
+PARROT_POWER_IDS = ("forge:", "mythic:", "nest:sp_training:", "breeding:expedition:", "breeding:exp_fuse", "totem:deeper:",
                     "parrot:hold:", "parrot:spend:")
 
 
@@ -5567,6 +5634,23 @@ def gen_market(ctx: dict, rates: dict) -> list[Goal]:
                           eta_s=0 if (now_ok or not minor) else None, action_now=not c["ready_eats_reserved"],
                           extra={"bonus": bonus + (5 if c["ready"] else 0), "eta_bonus": bonus, "penalty": 15 if minor else 0},
                           **base))
+    rr = mkm.reroll(save, s)
+    worth_it = any(c["status"] != "accepted" and (c["worth"] >= .5 or c["ready"]) for c in all_c)
+    if rr and not worth_it and len(accepted) < slots and cooldown_s <= 0:
+        cost, moneta = rr["cost"], have_amount(ctx, "monetariaMoneta")
+        if cost <= mkm.REROLL_MAX_SHARE * moneta:
+            n = int(m.get("rerollIndex") or 0)
+            left = (f"{rr['left']} free reroll{'s' if rr['left'] != 1 else ''} left today." if not cost else
+                    f"Your free rerolls are used up. This is paid reroll {rr['n']} of {len(mkm.PAID_REROLLS)} today and costs "
+                    f"{fmt(cost)} Moneta (you have {fmt(moneta)}).")
+            goals.append(Goal(id=f"market:reroll:{m.get('dailyCycle')}:{n + 1}", category="Fishing",
+                              title="Fish Market: reroll the contract offers" + (f" for {fmt(cost)} Moneta (optional)" if cost else " (free)"),
+                              detail=f"No offer is worth a contract slot right now, and you have {slots - len(accepted)} free. {left} "
+                                     f"Accepted contracts stay. New offers come anyway in {_h(refresh_s)}.",
+                              progress=1.0, eta_s=0.0, action_now=True,
+                              check={"kind": "path_at_least", "path": ["aquarium", "market", "rerollIndex"], "value": n + 1},
+                              extra={"spend": {"monetariaMoneta": cost}, "currency": "monetariaMoneta", "cost": cost, "penalty": 25}
+                              if cost else {"spend": {}}))
     nxt = mkm.REP_LEVELS[lvl] if lvl < len(mkm.REP_LEVELS) else None
     if nxt is not None:
         goals.append(Goal(id=f"market:rep:{lvl + 1}", category="Fishing",
@@ -5917,8 +6001,7 @@ def _temper_goal(ctx, p, mm, slot, sname, stat, tn, effect_txt, rates) -> Goal:
     n, gold, myth = tn["level"], tn["gold"], tn["mythic"]
     lbl = mnm.temper_label(n)
     lock = ("open the Mine" if not mm.opened else None if tn["ok_area"] else f"beat the Area {tn['area']} giant ore")
-    m_have = sum(int(it.get("count") or 1) for it in (ctx["save"].get("parrot") or {}).get("artifactInventory") or []
-                 if it.get("name") == "Mythic Spirit Aura") if myth else 0
+    m_have = mythic_aura_held(ctx["save"]) if myth else 0
     afford = mm.gold >= gold and m_have >= myth
     ok = lock is None and afford
     step = pm.temper_mult(n) / pm.temper_mult(n - 1)
@@ -5931,7 +6014,7 @@ def _temper_goal(ctx, p, mm, slot, sname, stat, tn, effect_txt, rates) -> Goal:
              + (f" (after you {lock})" if lock else ""))
     detail = (f"{txt}. Costs {cost_txt} ({have_txt}); Temper multiplies the Legendary V gear stat. "
               + gate)
-    ex = {"cost": gold, "currency": "gold_ore", "bonus": 6 + min(10, 60 * math.log(max(ratio, 1)))} if ok else         {"penalty": 8, "held": "locked" if lock else ("Mythic Aura" if mm.gold >= gold else "Gold Ore")}
+    ex = {"cost": gold, "currency": "gold_ore", "spend": {"gold_ore": gold, MYTHIC_AURA: myth}, "bonus": 6 + min(10, 60 * math.log(max(ratio, 1)))} if ok else         {"penalty": 8, "held": "locked" if lock else ("Mythic Aura" if mm.gold >= gold else "Gold Ore")}
     rate = rates.get("goldOre") or rates.get("gold_ore") or 0
     eta = 0.0 if ok else ((gold - mm.gold) / rate * 3600 if lock is None and rate > 0 and m_have >= myth else None)
     return Goal(id=f"forge:{slot}:temper:{n}", category="Expedition", title=title, detail=detail,
@@ -6484,6 +6567,8 @@ def is_done(check: dict, ctx: dict) -> bool:
     if k == "infusion_at_least":
         it = next((a for a in (save.get("parrot") or {}).get("artifactInventory") or [] if a.get("instanceId") == check["id"]), None)
         return it is None or int(it.get("infusionLevel") or 0) >= check["level"]
+    if k == "relic_owned":
+        return any(a.get("name") == check["name"] for a in (save.get("parrot") or {}).get("artifactInventory") or [])
     if k == "boss_cleared":
         return em.boss_clears(save).get(check["floor"], 0) > 0 or (check["floor"] == 9 and em.archivist_defeated(save))
     if k == "floor_at_least":
@@ -6576,6 +6661,10 @@ def _budget_have(ctx: dict, cur: str) -> float | None:
             return held.get(r, 0) + pm.convertible(held, r)
     if cur == "gold_ore":
         return num((ctx["save"].get("mine") or {}).get("goldOre"))
+    if cur == MYTHIC_AURA:
+        return mythic_aura_held(ctx["save"])
+    if cur == "parrot_sp":
+        return num((ctx["save"].get("parrot") or {}).get("skillPoints"))
     return have_amount(ctx, cur)
 
 

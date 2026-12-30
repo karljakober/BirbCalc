@@ -1,6 +1,7 @@
 """Fish Market (Aquarium milestone at 700 points), from game-D_StoraD.js (class c7, SX/CX/wX/$9/e7).
 
-- Contracts: 3 offers a day (refresh with the Quest Merchant cycle; rerolls from the 900-point milestone). Accept one
+- Contracts: 3 offers a day (refresh with the Quest Merchant cycle; 3 free rerolls from the 900-point
+  milestone, then 3 more for Moneta). Accept one
   (accepted contracts stay until claimed or abandoned; abandoning starts a 3 h accept cooldown), deliver the fish,
   and get reputation plus a timed buff that starts when you CLAIM.
 - Slots: accepted contracts and active contract buffs are each capped at 2, 3 from reputation level 3, 4 from level 5.
@@ -55,6 +56,24 @@ def active_buff_count(save: dict, now_ms: float | None = None) -> int:
     return sum(1 for lst in (market(save).get("activeContractBuffs") or {}).values()
                for b in (lst if isinstance(lst, list) else [lst]) if b and float(b.get("expiresAt") or 0) > now
                and float(b.get("value") or 0) > 0)
+
+
+PAID_REROLLS = [15e6, 30e6, 60e6]      # Moneta, per day, once the free rerolls are used up (game getPaidReroll)
+REROLL_MAX_SHARE = .05                 # suggest a paid reroll only while it costs at most this share of your Moneta
+
+
+def reroll(save: dict, s: fm.Setup, now_ms: float | None = None) -> dict | None:
+    """The next reroll of today's offers: {cost, left (free ones), n (which paid one)}. None: no milestone, none left, or the
+    save is from before the daily refresh."""
+    m = market(save)
+    free = sum(int(x.get("rewardValue") or 0) for x in fm.aquarium_milestones(s) if x["rewardType"] == "fish_market_rerolls")
+    if not free or float(m.get("nextRefreshAt") or 0) <= (time.time() * 1000 if now_ms is None else now_ms):
+        return None
+    left = int(m.get("rerollsRemaining") or 0)
+    if left > 0:
+        return {"cost": 0, "left": left, "n": 0}
+    i = int(m.get("rerollIndex") or 0) - free
+    return {"cost": PAID_REROLLS[i], "left": 0, "n": i + 1} if 0 <= i < len(PAID_REROLLS) else None
 
 
 def _fish_name(fid: str, shiny: bool) -> str:
