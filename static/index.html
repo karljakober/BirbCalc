@@ -426,7 +426,7 @@ function renderArts() {
     + block("boss", "Boss push", "Toughest single boss you can beat") + block("packs", "Group push", "Toughest enemies you can survive as 3 groups of 4")
     + block("singles", "Lone enemy push", "Toughest enemies you can survive one at a time, 4 in a row")
     + block("farm", "Farm", "SP per minute in groups of 4, at the best spot each set survives" + (cur.farmOwnedSpot && cur.farmSpot ? ` (own: Floor ${cur.farmOwnedSpot[0]}, ideal: Floor ${cur.farmSpot[0]})` : "") + ".")
-    + `<details><summary style="font-size:12px">every stage of the game</summary><table class="astage"><tr><td></td><td>Boss push</td><td>Group push</td></tr>${others}</table></details>`;
+    + `<details id="arts-more" ${$("arts-more") && $("arts-more").open ? "open" : ""}><summary style="font-size:12px">every stage of the game</summary><table class="astage"><tr><td></td><td>Boss push</td><td>Group push</td></tr>${others}</table></details>`;
   $("arts-info").dataset.tip = tipText(`Slots: 3, +1 at Parrot Rebirb I, +1 at Rebirb II; only 2 copies of an artifact count. A mythic relic goes in its own slot and multiplies your other bonuses (twice as strong once awakened); each set is tried with every relic you own. `
     + `Floor 1 drops commons, Floor 2 up to uncommon, Floor 3+ up to legendary; "ideal" only uses rarities you've found (up to ${A.access}). `
     + `Each set is played out hit by hit with the game's own attack timings, enemy attacks, regen and artifact effects. `
@@ -453,7 +453,7 @@ function renderAquarium() {
       : `<span class="r" data-tip="${esc(`1 in ${f.oneIn < 10 ? f.oneIn.toFixed(1) : fmt(f.oneIn)} catches${f.tip ? "\n" + f.tip : ""}${f.alone ? `\n${f.other ? "Needs other gear" : "Faster if you only want this one"}: ${f.alone}` : ""}${f.note ? "\n" + f.note : ""}`)}">${f.rare ? "🪝 " : f.other ? "↻ " : ""}${f.longShot ? "long shot, " : ""}${f.time.startsWith("over") ? "" : "~"}${esc(f.time)}</span>`) + `</div>`;
   const keep = (A.hold || []).length ? `<div class="aqp"><b style="color:var(--now)">Keep these, don't donate a regular one:</b>`
     + A.hold.map(h => `<div class="aqf"><span>${esc(h.name)} <small style="color:var(--mute)">${esc(h.step)}</small></span><span class="r" data-tip="${esc(`Average until the shiny: ~${h.time} with Pro Lure, ~${h.late} if you donate a regular one first and use Legend Lure`)}">~${esc(h.time)}</span></div>`).join("")
-    + `<details data-place="why"><summary>Why keep them?</summary><small class="how">Pro Lure makes fish you haven't donated bite 3x as often. Donating a regular one ends that.<br>`
+    + `<details data-place="why" ${seen.has("why") && !shut.has("why") ? "open" : ""}><summary>Why keep them?</summary><small class="how">Pro Lure makes fish you haven't donated bite 3x as often. Donating a regular one ends that.<br>`
     + `A rare shiny mostly comes from its Shiny Hook: a separate shiny roll on every catch of that fish, better after each miss. Legend Lure doesn't help that roll, so catching the fish more often is what counts.<br>`
     + `You lose very little: a shiny fills the regular spot too, for full points. Only the bonus for completing that fish's Aquarium set waits.<br>`
     + `This is only for legendary and mythic fish you haven't donated, once you've earned every Aquarium milestone. Donate everything else right away.</small></details></div>` : "";
