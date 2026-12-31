@@ -100,7 +100,7 @@ def _spot(g: dict) -> tuple[str, str]:
 
 def _hold(ctx: dict) -> list[dict]:
     """Fish to keep undonated until their shiny (shiny_hunt.hold), for the page's "Keep these" box."""
-    return [{"name": fm.name(i), "step": bg.hook_step(ctx, fm.FISH[i], h), "time": bg.hours_txt(h["mean"]),
+    return [{"name": fm.name(i), "step": bg.hook_step(ctx, fm.FISH[i], h), "time": bg.hours_txt(h["mean"]), "bait": bg.bait_txt(h),
              "late": bg.hours_txt(h["donated"])}
             for i, h in sorted(sh.hold(ctx["setup"], ctx["save"]).items(), key=lambda x: x[1]["mean"])]
 
@@ -137,8 +137,8 @@ def _shinies(ctx: dict) -> dict:
                 h = x["rare"]
                 row.update(rare=True, oneIn=1 / h["b"]["p"], alone=None, tip=(
                     f"Shiny Hook: {bg.hook_step(ctx, f, h)}.\nEach catch of it then has a {h['chance'] * 100:.3g}% chance "
-                    f"to be shiny, up to {h['cap']:.0%}. Wear "
-                    + " + ".join(y["name"] for y in _gear(s, h["b"], not h["b"]["floor"]) if y["name"] != "none") + "."))
+                    f"to be shiny, up to {h['cap'] * 100:g}%. Wear "
+                    + " + ".join(y["name"] for y in _gear(s, h["b"], True) if y["name"] != "none") + ". " + bg.bait_txt(h)))
             if held[f["id"]]:
                 row["note"] = (f"You have {held[f['id']]}, kept for your Portal record set. Donate a second one."
                                if f["id"] in keep else "You have one, but it's locked in your bag. Unlock it to donate it.")
@@ -157,7 +157,7 @@ def _shinies(ctx: dict) -> dict:
 
 def missing(save: dict) -> dict:
     """{total, donated, donate: [names you can donate now], places: [{name, how, gate, setups: [{gear, fish}]}]},
-    with shiny: true once it lists shinies, and hold: [{name, step, time, late}] (see _hold)"""
+    with shiny: true once it lists shinies, and hold: [{name, step, time, bait, late}] (see _hold)"""
     ctx = bg.ctx_from_save(save)
     s: fm.Setup = ctx["setup"]
     if sh.ready(s, save):

@@ -861,7 +861,7 @@ def gen_fishing(ctx: dict, rates: dict) -> list[Goal]:
                                                              fm._iname(g["hook"]) if g["hook"] else "no hook",
                                                              fm._iname(g["lure"]) if g["lure"] else "no lure"]) + lock}]}))
     # 5b. every species donated (or kept back): hunt the shinies, where a new one comes soonest, and the rare ones by hook
-    out += _hook_hunt_goal(ctx) + _shiny_hunt_goal(ctx)
+    out += _no_bait_goal(ctx) + _hook_hunt_goal(ctx) + _shiny_hunt_goal(ctx)
     # 6. unlock hooks / lures paid in fish, with their prerequisites (previous hook, rod tier, fishing level, Aquarium)
     owned_items = set(s.unlocked_hooks + s.unlocked_lures)
     leads_to: dict[str, list[str]] = {}
@@ -932,6 +932,85 @@ def hook_step(ctx: dict, f: dict, h: dict) -> str:
     return first + f"catch {h['cost'] - h['have']} more for its Shiny Hook ({h['have']}/{h['cost']})"
 
 
+def bait_txt(h: dict) -> str:
+    """Shiny bait or not for a Shiny Hook hunt (sh.baited_hunt), and why."""
+    a = h.get("alt")
+    if not a:
+        return ""
+    sb, pl = fm._iname(a["shiny"]), fm._iname(a["plain"]) if a["plain"] else "no bait"
+    cut = f"the wait from ~{hours_txt(a['plain_h'])} to ~{hours_txt(a['shiny_h'])}"
+    if a["use"]:
+        return f"Buy the shiny bait, {sb}: it cuts {cut}."
+    if a["shiny_h"] <= (1 - sh.SHINY_BAIT_SAVES) * a["plain_h"]:
+        return f"{sb} would cut {cut}, but you can't pay for enough of it yet."
+    lead = f"Regular {pl} is enough, don't buy {sb}" if a["plain"] else f"No bait needed, don't buy {sb}"
+    if hours_txt(a["plain_h"]) == hours_txt(a["shiny_h"]):
+        return f"{lead}: it would hardly shorten the wait, because the Shiny Hook's roll ignores bait."
+    return f"{lead}: it would only cut {cut}, because the Shiny Hook's roll ignores bait."
+
+
+BAIT_WARN_X = 1.5            # warn about missing bait when it makes your target bite this much more often
+
+
+def _no_bait_goal(ctx: dict) -> list[Goal]:
+    """You ran out of bait (the game unequips it with the last one) while hunting something that needs it: which to buy,
+    regular or shiny, and how much. The target is your Hook Memory fish, else the shiny hunt you'd start with."""
+    s, save = ctx["setup"], ctx["save"]
+    held = {x["baitId"]: int(x.get("count") or 0) for x in (save.get("fishing") or {}).get("baitInventory") or []}
+    if s.bait_id and held.get(s.bait_id, 0) > 0:
+        return []
+    hm, hunts = fm.hm_state(save), _hook_hunts(ctx)
+    tid, need, f = hm["target"], fm.needed_counts(s), None
+    if hunts and hunts[0]["fish"]["id"] == tid:
+        h = hunts[0]
+        f, b, n, kind = h["fish"], h["b"], h["mean"] * h["b"]["fph"], bait_txt(h)
+    elif tid in fm.FISH and hm["misses"] and (need.get(tid, 0) > s.inventory.get(tid, 0) or
+                                              tid not in s.in_aquarium and not s.inventory.get(tid, 0)):
+        r, fl = _fish_setup(ctx, tid)
+        if not r or fl:
+            return []
+        f, b = fm.FISH[tid], r
+        n = hm_time(ctx, tid, r)["h"] * r["per_hour"] / r["p"]
+        kind = "Regular bait is enough: the shiny (Gleaming) one only raises the shiny chance, not how often the fish bites."
+    lasts = "the hunt on average"
+    if f:
+        bait, name = b["bait"], f["name"]
+        if not bait:
+            return []
+        gain = 1.0
+        if not b.get("floor"):
+            p0 = next((x["p"] for x in fm.catch_table(s, b["rod"], None, b["hook"], b["lure"], None, b.get("loc") or fm.BRIDGE)
+                       if x["fish"]["id"] == f["id"]), 0.0)
+            gain = b["p"] / p0 if p0 else math.inf
+        if gain < BAIT_WARN_X and not fm.ITEM[bait].get("shiny"):
+            return []
+        why = (f"{name} only bites with it. " if gain == math.inf else
+               f"With it {name} bites ~{fmt(gain)}x as often as with no bait. " if gain >= BAIT_WARN_X else "")
+    else:
+        g = next(iter(_open_groups(ctx)), None) if sh.ready(s, save) else None
+        if not g or not g["bait"]:
+            return []
+        bait, name = g["bait"], f"the shiny hunt at {_hunt_place(g)}"
+        fph = g["bait_per_hour"] / max(1, fm.ITEM[bait]["cost"][0]["count"])
+        n, why, kind = fph * min(sh.BAIT_HOURS, sum(x["hours"] for x in g["fish"][:1])), "", group_bait_txt(g)
+        lasts = f"until you have the first one, {g['fish'][0]['fish']['name']} (90% odds)"
+    it, have = fm.ITEM[bait], held.get(bait, 0)
+    label = fm._iname(bait) + (" (shiny bait)" if it.get("shiny") else " (regular bait)")
+    extra = {"bonus": 40, "budget_first": True}
+    if have > 0:
+        title, now, eta, more = f"Equip {label} for {name}: you have no bait on", True, 0.0, f" You have {fmt(have)}."
+    else:
+        each, mon = it["cost"][0]["count"], have_amount(ctx, "monetariaMoneta")
+        n = max(100, math.ceil(n))
+        k = min(n, max(100, int(mon // each)))
+        title, now, eta = f"Out of bait: buy ~{fmt(k)} {label} for {name}", mon >= k * each, 0.0 if mon >= k * each else None
+        more = (f" ~{fmt(n)} should last {lasts} (1 per catch, {fmt(each)} Moneta each, ~{fmt(n * each)} in all; you have "
+                f"{fmt(mon)}).")
+        extra.update(cost=k * each, currency="monetariaMoneta")
+    return [Goal(id=f"fish:bait:{bait}", category="Fishing", title=title, detail=f"No bait is equipped. {why}{kind}{more}",
+                 action_now=now, eta_s=eta, check={"kind": "bait_on"}, extra=extra)]
+
+
 def _hook_hunt_goal(ctx: dict) -> list[Goal]:
     s, hunts = ctx["setup"], _hook_hunts(ctx)
     if not hunts:
@@ -953,9 +1032,9 @@ def _hook_hunt_goal(ctx: dict) -> list[Goal]:
         check = {"kind": "fish_at_least", "counts": {f["id"]: s.inventory.get(f["id"], 0) + n}}
     after = [x for x in hunts[1:] if x["hours"] <= 8760][:5]
     detail = (f"Next: {hook_step(ctx, f, h)}. The hook only works while Hook Memory is on {f['name']}. The next catch then has a "
-              f"{h['chance'] * 100:.3g}% chance to be shiny, more after every miss, up to {h['cap']:.0%}. Expect the shiny after "
+              f"{h['chance'] * 100:.3g}% chance to be shiny, more after every miss, up to {h['cap'] * 100:g}%. Expect the shiny after "
               f"~{hours_txt(h['mean'])} of your own fishing ({hours_txt(h['hours'])} for 90% odds), ~{h['catches']:.0f} catches. "
-              f"Wear {gear} at {where}. "
+              f"Wear {gear} at {where}. " + (f"{bait_txt(h)} " if bait_txt(h) else "")
               + (f"{HOLD_WHY} For {f['name']} that's ~{hours_txt(h['mean'])} instead of ~{hours_txt(h['donated'])}. "
                  if h["hold"] else "")
               + ("After that: " + ", ".join(f"{x['fish']['name']} (~{hours_txt(x['mean'])}{', keep it too' if x['hold'] else ''})"
@@ -974,17 +1053,35 @@ def _hook_reserve(ctx: dict, reserved: dict) -> dict:
     return out
 
 
+def _open_groups(ctx: dict) -> list[dict]:
+    """shiny_hunt.groups at places you can fish now."""
+    mine_open = ctx["save"].get("floorOneMineEntranceOpened") is True
+    return [g for g in sh.groups(ctx["setup"], ctx["save"], roles(ctx).keep_shinies()) if g["rod"] and (
+        not g["floor"] or (mine_open if g["floor"] == sh.MINE_FLOOR else not floor_gate(ctx, g["floor"])))]
+
+
+def _hunt_place(g: dict) -> str:
+    return "the Mine Pond" if g["floor"] == sh.MINE_FLOOR else fm.floor_label(g["floor"]) if g["floor"] else fm.LOC_NAME[g["loc"]]
+
+
+def group_bait_txt(g: dict) -> str:
+    """Shiny bait or not for a hunt of shiny_hunt.groups."""
+    it = fm.ITEM.get(g["bait"] or "")
+    if it and it.get("shiny"):
+        return f"Buy the shiny bait, {it['name']}: x{it['effect']['value']:g} shiny chance on every catch."
+    return (f"Regular {it['name']} for now: shiny bait would be better, but it isn't unlocked or you can't pay for a day of it yet."
+            if it else "")
+
+
 def _shiny_hunt_goal(ctx: dict) -> list[Goal]:
     s: fm.Setup = ctx["setup"]
     if not sh.ready(s, ctx["save"]):
         return []
-    mine_open = ctx["save"].get("floorOneMineEntranceOpened") is True
-    hunts = [g for g in sh.groups(s, ctx["save"], roles(ctx).keep_shinies()) if g["rod"] and (
-        not g["floor"] or (mine_open if g["floor"] == sh.MINE_FLOOR else not floor_gate(ctx, g["floor"])))]
+    hunts = _open_groups(ctx)
     if not hunts:
         return []
     g, total, have = hunts[0], len(GD["fish"]), len(s.shiny_released)
-    where = "the Mine Pond" if g["floor"] == sh.MINE_FLOOR else fm.floor_label(g["floor"]) if g["floor"] else fm.LOC_NAME[g["loc"]]
+    where = _hunt_place(g)
     easy = [x for x in g["fish"] if not x["other"] and not x["rare"]] or g["fish"][:1]
     near = [x for x in easy if x["hours"] <= LONG_SHOT_H] or easy[:1]
     names = ", ".join(f"{x['fish']['name']} (~{hours_txt(x['hours'])})" for x in near[:6])
@@ -996,6 +1093,7 @@ def _shiny_hunt_goal(ctx: dict) -> list[Goal]:
                  detail=f"Your regular fish are done, so now it's the shinies: {have}/{total} donated. Each one doubles its Aquarium "
                         f"points and raises your shiny chance. This spot gives a new one soonest, every ~{hours_txt(g['next_h'])} at "
                         f"first: {names}{' and more' if len(near) > 6 else ''} (90% odds each). Wear {gear}."
+                        + (f" {group_bait_txt(g)}" if group_bait_txt(g) else "")
                         + (f" The bait costs ~{fmt(g['bait_per_hour'])} Moneta an hour." if g["bait_per_hour"] else "")
                         + " The Aquarium section lists every shiny you're missing.",
                  progress=have / total, eta_s=max(x["hours"] for x in near) * 3600,
@@ -6751,6 +6849,8 @@ def is_done(check: dict, ctx: dict) -> bool:
         return all(c.get("id") != check["id"] for c in (mk.get("contractOffers") or []) + (mk.get("acceptedContracts") or []))
     if k == "in_aquarium":
         return all(i in s.in_aquarium for i in check["ids"]) and all(i in s.shiny_released for i in check.get("shiny", []))
+    if k == "bait_on":
+        return bool(s.bait_id)
     if k == "shiny_hook":
         return check["id"] in sh._hooks(save)
     if k == "shiny_caught":

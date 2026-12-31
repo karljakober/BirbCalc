@@ -30,6 +30,7 @@ HOOK = {"common": (50, 1e-4, 1e-5, .001), "uncommon": (25, 5e-4, 1e-4, .005), "r
 HOOK_MYTHIC = {"exp_f1_worldroot_phantom", "exp_f2_nebulashade_phantom", "exp_f4_mythic_mariana_phantom",
                "exp_f6_absolute_zero_phantom"}
 HOOK_MIN_H = 10              # without a hook the shiny takes at least this long (90% odds), else it turns up on the way
+SHINY_BAIT_SAVES = .1       # for a Shiny Hook hunt, shiny bait has to cut the wait by this much
 HOLD_RARITIES = ("legendary", "mythic")
 HOLD_SAVES_H = 5             # keep a fish undonated when Pro Lure finds its shiny this many hours sooner (average)
 
@@ -90,6 +91,21 @@ def hook_hunt(s: fm.Setup, save: dict, f: dict, b: dict) -> dict:
             "chance": min(cap, c0 + step * k), "cap": cap, "catches": en, "b": b}
 
 
+def baited_hunt(s: fm.Setup, save: dict, f: dict, b: dict) -> dict:
+    """hook_hunt with regular bait or the shiny one of f's type, whichever is worth it: shiny bait bites just the same and only
+    raises the normal shiny roll, so it has to save SHINY_BAIT_SAVES of the wait (and you must afford BAIT_HOURS of it).
+    "alt" = the comparison: {shiny: its id, use: True when it's picked, plain_h, shiny_h, afford}; None without a shiny bait."""
+    h, typ = hook_hunt(s, save, f, b), f.get("type")
+    sb = fm.SHINY_BAIT_BY_TYPE.get(typ)
+    if not sb or (sb.get("evolutionRequired") or 0) > s.evolution or not (b.get("floor") or fm.bait_type(b["bait"]) == typ):
+        return {**h, "alt": None}
+    h2 = hook_hunt(s, save, f, {**b, "bait": sb["id"]})
+    afford = sb["cost"][0]["count"] * b["fph"] * min(BAIT_HOURS, h2["mean"]) <= s.moneta
+    use = afford and h2["mean"] <= (1 - SHINY_BAIT_SAVES) * h["mean"]
+    return {**(h2 if use else h), "alt": {"shiny": sb["id"], "use": use, "plain": b["bait"], "plain_h": h["mean"],
+                                          "shiny_h": h2["mean"], "afford": afford}}
+
+
 def _own_setup(s: fm.Setup, fid: str, lure: str) -> dict | None:
     rows = fm.expedition_setup_for(s, fid) if (fm.FISH[fid].get("expeditionFloor") or 0) > 0 else fm.best_setup_for(s, fid)
     r = next((r for r in rows if r["lure"] == lure), None)
@@ -117,7 +133,7 @@ def _hold(s: fm.Setup, save: dict) -> dict[str, dict]:
             continue
         # donated, with Legend Lure (or, without it, the same gear at a third of the weight)
         b2 = _own_setup(s, i, "lure_legend") or {**b, "p": b["p"] / 3}
-        keep, give = hook_hunt(s, save, f, b), hook_hunt(s, save, f, b2)
+        keep, give = baited_hunt(s, save, f, b), baited_hunt(s, save, f, b2)
         if give["mean"] - keep["mean"] >= HOLD_SAVES_H:
             out[i] = {**keep, "saves": give["mean"] - keep["mean"], "donated": give["mean"]}
     return out
@@ -243,7 +259,7 @@ def _groups(s: fm.Setup, save: dict, miss: list[dict]) -> list[dict]:
     hm, kept = fm.hm_state(save)["owned"], hold(s, save)
 
     def rare(i, t):                                    # a Shiny Hook, when it beats waiting for a normal shiny
-        h = kept.get(i) or (hook_hunt(s, save, want[i], often[i][1]) if hm and t >= HOOK_MIN_H else None)
+        h = kept.get(i) or (baited_hunt(s, save, want[i], often[i][1]) if hm and t >= HOOK_MIN_H else None)
         return h if h and (i in kept or h["hours"] <= .8 * t) else None
     res = []
     for c in out:
