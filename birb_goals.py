@@ -1931,6 +1931,8 @@ def gen_carpentry(ctx: dict, rates: dict) -> list[Goal]:
     planks_free = c.res.get("plank", 0)
     for area, items in (("Riverside", c.riverside()), ("Sawmill", c.sawmill()), ("Colony", c.colony_items())):
         if not items:
+            if area == "Colony":
+                out += _legacy_goal(c, rates)
             continue
         if area == "Colony" and not c.gate and cpm.woodpecker_unlocked(c):
             out += _projects_goal(c, items, rates)              # one main goal instead of a step per building
@@ -2114,8 +2116,8 @@ def _projects_goal(c: "cpm.Carpentry", items: list[dict], rates: dict) -> list[G
     owed = lambda i: i["total"] - max(i["paid"], (i["building"] or {}).get("paid_to", 0))
     items = sorted(items, key=lambda i: i["total"])
     planks, left = c.res.get("plank", 0), sum(owed(i) for i in items)
-    n_all, rate = len(cpm.BUILDINGS) + len(cpm.HOMES), rates.get("plank") or 0
-    total = sum(b[2] for b in cpm.BUILDINGS) + sum(h[1] for h in cpm.HOMES)
+    n_all, rate = len(cpm.BUILDINGS) + len(cpm.OPEN_HOMES), rates.get("plank") or 0
+    total = sum(b[2] for b in cpm.BUILDINGS) + sum(h[1] for h in cpm.OPEN_HOMES)
     lines = "; ".join(f"{i['name']} – {i['desc']} ({fmt(owed(i))} planks left)" for i in items)
     ppw, wood = cpm.planks_per_wood(c), c.res.get("wood", 0)
     ex = {"main": True, "bonus": 25, "eta_bonus": 20}
@@ -2171,6 +2173,27 @@ def _projects_goal(c: "cpm.Carpentry", items: list[dict], rates: dict) -> list[G
                  progress=max(0.0, min(1.0, 1 - left / total)), eta_s=eta, action_now=ready,
                  check={"kind": "all", "checks": [i["check"] for i in checks]},
                  extra={**ex, "cost": pay, "currency": "plank", "spend": {"plank": pay}})]
+
+
+def _legacy_goal(c: "cpm.Carpentry", rates: dict) -> list[Goal]:
+    """Legacy projects, once every building and open home is done: they only add planks, so they're never a main goal."""
+    lg = c.legacy()
+    if not lg:
+        return []
+    need, have, rate = lg["cost"] - lg["paid"], c.res.get("plank", 0), rates.get("plank") or 0
+    other = [i for i in c.riverside() if i["cost"]["plank"] and not i["lock"]]
+    ready = have >= need and not other
+    return [Goal(id=f"carp:legacy:{lg['n']}", category="Nest",
+                 title=f"Nest projects: Legacy project {lg['n']}/{cpm.LEGACY_MAX} (+{lg['bonus']:g}% planks)",
+                 detail=f"Every project you can build is done (the Parrot and Crow homes are \"Coming soon\" in the game). Legacy project "
+                        f"{lg['n']} costs {fmt(lg['cost'])} planks, {fmt(need)} still to deliver (have {fmt(have)}). You can deliver part of "
+                        f"it at any time and it's saved. "
+                        + ("Buy the Riverside items that cost planks first. " if other else "Nothing else needs your planks now. ")
+                        + "It only makes more planks: +1% each for the first 10 projects, then +0.25%. It survives Evolution.",
+                 progress=min(1.0, (lg["paid"] + have) / lg["cost"]),
+                 eta_s=0.0 if ready else (max(0.0, need - have) / rate * 3600 if rate else None), action_now=ready,
+                 check={"kind": "nest_at_least", "path": ["carpentry", "colony", "legacy", "completed"], "value": lg["n"]},
+                 extra={"cost": need, "currency": "plank", "spend": {"plank": need}, "priority": -5})]
 
 
 def _woodpecker_rebirb_goal(c: "cpm.Carpentry", rates: dict) -> list[Goal]:

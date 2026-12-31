@@ -135,7 +135,10 @@ HOMES = [  # companion, planks, building, (unused), bonus
     ("seagull3", 24e5, "dock", 5, "+50% fishing speed for Seagull 3, and it can fish the Nest River"),
     ("crow", 32e5, "dock", 5, "+10% Crow XP"),
 ]
+COMING_SOON = {"parrot", "crow"}   # maps bd: the game shows these homes as "Coming soon"; they can't be built yet
+OPEN_HOMES = [h for h in HOMES if h[0] not in COMING_SOON]
 STAGES = [0.3, 0.7, 1.0]
+LEGACY_MAX, LEGACY_PLANKS = 50, 625e4   # maps Fd, Gd
 
 
 def _n(v) -> float:
@@ -324,7 +327,7 @@ class Carpentry:
                             total=cost, paid=paid, building=self.construction(b),
                             check={"kind": "nest_at_least", "path": ["carpentry", "colony", b], "value": nxt * cost}))
         homes = self.colony.get("homes") or {}
-        for c, cost, bld, _, desc in HOMES:
+        for c, cost, bld, _, desc in OPEN_HOMES:
             paid = _n(homes.get(c))
             if paid >= cost:
                 continue
@@ -338,6 +341,16 @@ class Carpentry:
                             total=cost, paid=paid, building=self.construction(f"home_{c}"),
                             check={"kind": "nest_at_least", "path": ["carpentry", "colony", "homes", c], "value": nxt * cost}))
         return out
+
+    def legacy(self) -> dict | None:
+        """The next Legacy project (after the Pavilion): project n costs (n + 3)^2 x 6.25M planks (maps Wd), paid in as many
+        deliveries as you like."""
+        lg = self.colony.get("legacy") or {}
+        n = int(_n(lg.get("completed"))) + 1
+        pav = next(b[2] for b in BUILDINGS if b[0] == "pavilion")
+        if self.gate or n > LEGACY_MAX or stage(_n(self.colony.get("pavilion")), pav) < 3:
+            return None
+        return {"n": n, "cost": (n + 3) ** 2 * LEGACY_PLANKS, "paid": _n(lg.get("paid")), "bonus": 1.0 if n <= 10 else 0.25}
 
     def all(self) -> list[dict]:
         return self.riverside() + self.sawmill() + self.colony_items()

@@ -46,11 +46,12 @@ Twigs per hit include Forest Management, quest twig bonuses and active Nest fish
   - Advanced Sawmill (needs skill 50, Workbench III and all tools; it opens the Carpenter's Clearing). Sawmill Efficiency was removed on Dec 25.
 - **Clearing:** needs Workbench III, Tools 15/15 and Advanced Sawmill.
   - Seven buildings, paid in planks over 3 stages (30/70/100%), each with the buildings it needs first.
-  - Seven companion homes with permanent bonuses, which count only once all 3 stages are built (`cpm.home_done`): gull fishing speed +25/25/50% and the Nest River route for that gull, Parrot/Crow XP +10%, Dave speed +5%, and a mitosis cap of 32 sparrows (no Sparrow XP).
+  - Five companion homes with permanent bonuses, which count only once all 3 stages are built (`cpm.home_done`): gull fishing speed +25/25/50% and the Nest River route for that gull, Dave speed +5%, and a mitosis cap of 32 sparrows (no Sparrow XP). The Parrot and Crow homes (+10% XP) are in the game's data but marked "Coming soon", so they're left out (`cpm.COMING_SOON`).
+  - Legacy projects follow once everything else is built: project n costs (n + 3)² × 6.25M planks, in as many deliveries as you like, for +1% planks each up to 10, then +0.25% (50 in total). They only add planks, so they're a normal Nest step, not a main goal.
   - Planks per wood include the Woodpecker's sawing level (√level), its Rebirbs, Legacy projects and Sawmill skill 100+ (`cpm.planks_bonus`), for your own sawing too. The dock's hybrid slots come from the save (`dockSlotsUnlocked`).
   - **Seagulls at the Nest River:** the seagull plan offers the route to each gull whose home is finished. It has only river and freshwater fish plus Willow Carp and Heartwood Sturgeon, and only takes River and freshwater bait. The Specialist's daily legendary counts towards missing legendaries. When only new species are left and a day of hunting new shinies would add more Aquarium points, the plan hunts shinies (no bait, on every open route).
 - **Grain Silo:** twig buys here go through the Silo check. Pollinator Garden's permanent +25% seeds and popcorn is weighed against the temporary Silo dip.
-- **Not valued:** decorations and Legacy (after the Pavilion) aren't valued yet.
+- **Not valued:** decorations aren't valued yet.
 
 **Nature, Cooperation and Interior.**
 - **How Nature is valued:** by the Red Panda's income while you're away, so Stone Paths (+50% Red Panda speed) counts in full.
