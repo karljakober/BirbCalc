@@ -34,7 +34,7 @@ LINEAGE_PTS = {"common": 10, "uncommon": 20, "rare": 35, "epic": 60, "legendary"
 EFFECT_WEIGHT = {"popcorn_mult": 1.0, "seed_mult": .8, "feather_mult": .75, "xp_mult": .6, "golden_popcorn_mult": .6,
                  "parrot_damage_mult": .55, "parrot_hp_mult": .45, "parrot_skill_point_mult": .5,
                  "reel_speed_mult": .45, "sell_mult": .3, "expedition_mult": .4}
-EFFECT_NAME = {"popcorn_mult": "popcorn", "seed_mult": "seeds", "feather_mult": "golden feathers", "xp_mult": "fishing XP",
+EFFECT_NAME = {"popcorn_mult": "popcorn", "seed_mult": "seeds", "feather_mult": "golden feathers", "xp_mult": "Moneta",
                "reel_speed_mult": "reel speed", "pickup_mult": "pickup radius", "speed_mult": "move speed",
                "sell_mult": "fish sell value", "golden_popcorn_mult": "golden popcorn",
                "parrot_damage_mult": "Parrot damage", "parrot_hp_mult": "Parrot HP",

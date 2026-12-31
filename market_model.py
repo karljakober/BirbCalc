@@ -9,7 +9,7 @@
   each level adds +4.5% buff value and +3.5% duration.
 - Buffs (value adds per type across contracts): Parrot damage / HP (added to the Quest Merchant bonus), life regen
   (x(1+v)), skill points (added to the SP multiplier sum), attack / move speed, chest rewards; fishing reel speed,
-  fishing XP, fishing luck (uncommon+ weight x(1+v)), shiny chance.
+  Moneta per catch (xp_mult), fishing luck (uncommon+ weight x(1+v)), shiny chance.
 - Claiming takes fish straight from your inventory (locked fish excepted). It does NOT keep copies reserved for
   rods / hooks / lures / upgrades, so check spare copies first.
 - Shiny baits (Moneta) unlock with the market: x2.2-3 shiny chance for one fish type while equipped.
@@ -31,7 +31,7 @@ BUFF_NAME = {
     "expedition_life_regen_mult": "Parrot life regen", "expedition_move_speed_mult": "Parrot move speed",
     "expedition_attack_speed_mult": "Parrot attack speed", "expedition_skill_point_mult": "Parrot skill points",
     "expedition_chest_reward_mult": "Expedition chest rewards", "reel_speed_mult": "fishing speed",
-    "xp_mult": "fishing XP", "fishing_luck_mult": "fishing luck (uncommon+)", "shiny_chance_mult": "shiny chance",
+    "xp_mult": "Moneta", "fishing_luck_mult": "fishing luck (uncommon+)", "shiny_chance_mult": "shiny chance",
 }
 
 
@@ -224,7 +224,7 @@ def buff_value(save: dict, p: pm.Parrot | None, buff: str, v: float, dur_h: floa
     elif buff == "shiny_chance_mult":
         out.update(kind="shiny", hours=0.15 * dur_h * v, note="shiny hunting (Aquarium shiny points, x3 shiny buffs)")
     elif buff == "xp_mult":
-        out.update(kind="minor", hours=0.1 * dur_h * v, note="fishing XP only")
+        out.update(kind="minor", hours=0.1 * dur_h * v, note="more Moneta per catch")
     else:
         out.update(kind="minor", hours=0.1 * dur_h * v, note="small")
     return out

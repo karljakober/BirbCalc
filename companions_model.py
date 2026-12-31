@@ -65,7 +65,7 @@ def sp_cum_xp(level: int, xp: float = 0.0) -> float:
 
 def sp_level_for(total: float, start: int = 1) -> int:
     """Smallest level whose banked XP (from 0 xp) >= total."""
-    lo, hi = max(1, start), 100000
+    lo, hi = max(1, start), 10 ** 7
     while lo < hi:
         mid = (lo + hi) // 2
         if sp_cum_xp(mid) >= total:
@@ -302,6 +302,42 @@ def sp_feed_sim(sp: Sparrow, level: int, xp: float, pct: float, seed_income_s: f
         spent += need * cpx
         L, xp = L + 1, 0.0
     return L, xp, spent
+
+
+DRAIN_GAIN = .05   # drain once it adds this much: within a few % of the best timing for new and old Resonance alike
+
+
+def speed_cap_level(sp: Sparrow) -> int:
+    """Sparrow level where flying speed (150 + 2 per level, game hxe) reaches its cap (2048, x1.5 with Hive Mind)."""
+    return 1 + math.ceil((2048 * (1.5 if sp.has("d_hive_mind") else 1) - 150) / 2)
+
+
+def _feed_seconds(sp: Sparrow, target: float, pct: float, seed_income_s: float) -> float:
+    """time_to_level in one step, for tens of thousands of levels: 1/4 level per second at 100% while seeds allow it, then
+    limited by the seed income."""
+    income_xp, share = seed_income_s * sp.xp_per_seed(), pct / 100
+    if income_xp <= 0 or share <= 0:
+        return math.inf
+    lo, hi = 1, 10 ** 7                                   # first level where seeds are the limit
+    while lo < hi:
+        mid = (lo + hi) // 2
+        lo, hi = (lo, mid) if 0.25 * sp_xp_to_next(mid) >= income_xp else (mid + 1, hi)
+    end = sp_level_for(target)
+    fast = max(0, min(end, lo) - sp.level) * 4 / share
+    return fast + max(0.0, target - max(sp.total_xp(), sp_cum_xp(lo))) / (income_xp * share)
+
+
+def drain_plan(sp: Sparrow, seed_income_s: float, pct: float = 100) -> dict:
+    """Draining without a Rebirb, for a full flock whose spawn bonus is maxed: bank the XP above the speed-cap level (rounded
+    up to 100). gain = Resonance now; eta_s = feeding time until it's worth DRAIN_GAIN; secs = how long the drain takes."""
+    stop = math.ceil(speed_cap_level(sp) / 100) * 100
+    r0, dm, base = sp.resonance, sp.drain_mult(), sp_cum_xp(stop)
+    gain = resonance_mult(r0 + dm * max(0.0, sp.total_xp() - base)) / resonance_mult(r0) - 1
+    need_r = 5000 * (math.exp((resonance_mult(r0) * (1 + DRAIN_GAIN) - 1) * math.log(40.6) / 2.5) - 1)
+    target = base + (need_r - r0) / dm
+    eta = 0.0 if gain >= DRAIN_GAIN else _feed_seconds(sp, target, pct, seed_income_s)
+    # the drain empties 10% of the level per second (game: max(2, level / 10) levels/s)
+    return {"stop": stop, "gain": gain, "eta_s": eta, "at_level": sp_level_for(target), "secs": 10 * math.log(max(1.0, sp.level / stop))}
 
 
 def sparrow_plan(sp: Sparrow, seed_income_s: float, pct: float = 100, bank_hours: float = 1.0) -> dict:

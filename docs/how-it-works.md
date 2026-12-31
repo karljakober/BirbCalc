@@ -78,6 +78,8 @@ Each game patch has its own file, so it can be shared separately. It covers what
 - **Sawmill final levels** (`cpm.sawmill_plan`): Forest Management, Timber Recovery, Precision Cutting and the tools each show one goal that names only the levels you can buy now (the next one when you can't afford any), like every other upgrade, and is done at that level. The details give the final level worth buying at today's income and what the rest costs. At the final level the goal stays hidden until higher income raises it.
   - Forest Management / Timber Recovery: T is the last level that costs at most 2 h of wood income.
   - Precision Cutting: the same 2 h limit on both wood and twig income, scaled down once a level adds less than 8% planks (each level adds a flat +10% of the base).
+  - **While Legacy projects are open** (`cpm.twig_phase`): Grain Silo counts the most twigs you've ever held, so spending never lowers it. Below the last peak passed (100M × 2^k twigs), the app says to save up to the next one (about +5% popcorn and seeds at 25B+), then to spend everything on Precision Cutting. It skips saving when the next peak is more than 120 h of income away. In a simulation from a real save, saving first delayed Legacy 50 by a few hours out of about 7 weeks, because later Precision Cutting levels cost more and add less.
+    Nest shop twig buys that take over 48 h to pay for themselves are marked "hold twigs", and Forest Management / Timber Recovery go up to 24 h of wood income, best gain per wood first, since wood has no other big use then.
   - Tools: T is the highest tier today's Sawmill skill and Workbench allow (15 at most; all 15 are needed for the Advanced Sawmill).
   - All of them share one pool of wood, twigs and planks. An open Workbench claims first, then tools, then the cheapest wood level. Before the Sawmill workshop, Forest Management and Timber Recovery go to 5 first and 600 wood is held back for the workshop. After it, the wood for the planks of the next Reinforced Rows and Beds level is held back, since those multiply popcorn and seeds. That wood also gets first claim in the shared wood budget, ahead of buys like Project Bookcase.
 
@@ -101,7 +103,9 @@ The **⚔️ Expedition bosses** panel shows live respawn countdowns for each bo
 - Rebirb now: drain the surplus XP first, because rebirbing wipes it.
 - Keep feeding the max-size flock for a while, then drain down to the rebirb level and rebirb.
 
-It keeps banking only while the Resonance gain per hour beats what a rebirb cycle gives per hour. It also suggests turning Auto-Rebirb on or off to match (unlocked at 5 rebirbs, and pointless past 36). It suggests Auto-Mitosis whenever that's unlocked.
+It keeps banking only while the Resonance gain per hour beats what a rebirb cycle gives per hour. It also suggests turning Auto-Rebirb on or off to match (unlocked at 5 rebirbs). It suggests Auto-Mitosis whenever that's unlocked.
+
+**Draining without rebirbing (36+ rebirbs).** The popcorn spawn bonus is maxed at 36, so another rebirb only makes feeding about 1% cheaper and costs you the whole flock. The app then says not to rebirb, keeps Auto-Rebirb off, and suggests a drain once it adds 5% popcorn and seeds (`cm.drain_plan`; simulated over 7 and 30 days, that's within a few percent of the best timing). Stop at about level 1,500 (1,000 without Hive Mind): sparrows fly at full speed from there, and the XP below it is worth almost nothing. While you're draining, it reminds you to turn it off.
 
 **Seagull.** Rebirb as soon as you meet the requirement (the save calls it `migrationCount`). Levels up to the requirement are cheap and the bonuses are permanent. It shows the next Rebirb milestone, an ETA from your measured Seagull XP, and Auto-Rebirb at 50 Rebirbs.
 
@@ -310,7 +314,7 @@ Hook and lure goals follow the game's gates: the previous hook (`requiredHookId`
 - **Contracts.** For each offer and accepted contract, BirbCalc values the buff in hours saved toward your main goals:
   - Parrot regen/HP/damage: how much sooner the next boss can be beaten with the buff on (Parrot model with the buff).
   - Parrot SP / attack / move speed: extra SP while farming.
-  - Fishing speed/luck: fishing time saved. Shiny chance and fishing XP count as minor.
+  - Fishing speed/luck: fishing time saved. Shiny chance and Moneta count as minor.
 - **When to claim.** A buff starts when you claim.
   - **Stat buffs** (damage/HP/regen) are claimed now if the next boss is reachable within ~80% of the buff's duration with the buff. The buff keeps running while you grind and lowers the SP you need.
   - **Holding:** a stat buff is held ("claim later") only when the fight is further away than the buff lasts.

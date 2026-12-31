@@ -1924,7 +1924,8 @@ def gen_carpentry(ctx: dict, rates: dict) -> list[Goal]:
     c = cpm.Carpentry(save)
     out: list[Goal] = []
     twig_rate = rates.get("twigs") or 0
-    wplan = cpm.sawmill_plan(c, rates.get("wood") or 0, twig_rate)
+    phase = cpm.twig_phase(c, silo_twigs(save) if silo_owned(save) and peak_silo(save) else 0.0, twig_rate)
+    wplan = cpm.sawmill_plan(c, rates.get("wood") or 0, twig_rate, phase)
     reserve, plank_first = cpm.plank_reserve(c)
     ppw = cpm.planks_per_wood(c)
     wood_r = rates.get("wood") or 0
@@ -1962,11 +1963,14 @@ def gen_carpentry(ctx: dict, rates: dict) -> list[Goal]:
             out += _woodpecker_road_goal(c, ctx, rates)
             out += _woodpecker_rebirb_goal(c, rates)
         for i in items:
+            if i["key"] == "saw" and phase and phase["save"] and not i["lock"]:
+                out.append(_twig_save_goal(c, silo_twigs(save), phase["save"], twig_rate))
+                continue
             wp = wplan.get(i["key"]) if area == "Sawmill" and not i["lock"] else None
             final = bool(wp) and wp["target"] > wp["from"]       # there are levels worth buying
             if wp and i["key"] in ("forestry", "timber") and wp["now"] == wp["from"] \
-                    and c.res.get("wood", 0) >= i["cost"]["wood"] and (not c.workshop or reserve):
-                continue    # affordable only with the wood kept for the Sawmill workshop / Reinforced planks: not now
+                    and c.res.get("wood", 0) >= i["cost"]["wood"] and (not c.workshop or reserve or phase):
+                continue    # affordable only with the wood kept for the Sawmill workshop / Reinforced planks / a better level: not now
             if wp and not final and wood_r and (twig_rate or i["key"] != "saw"):
                 continue    # at its final level: the next one costs more than it's worth at today's income
             n_now = wp["now"] - wp["from"] if final else 0
@@ -2005,10 +2009,13 @@ def gen_carpentry(ctx: dict, rates: dict) -> list[Goal]:
             wtxt = ""
             if wp:
                 wr = rates.get("wood") or 0
-                hrs = f"{cpm.WOOD_HOURS:g} h of "
+                hrs = f"{cpm.LEGACY_WOOD_HOURS if phase else cpm.WOOD_HOURS:g} h of "
                 if i["key"] == "tools":
                     wtxt = (f" Final tier {wp['target']}: " + ("the last one; all 15 are needed for the Advanced Sawmill"
                             if wp["target"] == len(cpm.TOOLS) else "the highest your Sawmill skill and Workbench allow today"))
+                elif i["key"] == "saw" and phase:
+                    wtxt = (" Spend all your twigs here: Legacy projects need the planks, and Grain Silo keeps the most twigs "
+                            "you've ever held, so your popcorn and seeds don't drop")
                 elif i["key"] == "saw":
                     inc = f"wood ({fmt(wr)}/h) and twig ({fmt(twig_rate)}/h) income"
                     wtxt = (f" Final lvl {wp['target']}: a level is worth it while it costs at most {hrs}{inc}, less as its "
@@ -2175,12 +2182,29 @@ def _projects_goal(c: "cpm.Carpentry", items: list[dict], rates: dict) -> list[G
                  extra={**ex, "cost": pay, "currency": "plank", "spend": {"plank": pay}})]
 
 
+def _twig_save_goal(c: "cpm.Carpentry", peak: float, mark: float, rate: float) -> Goal:
+    """Legacy open and below the last twig peak: save to the next one (Grain Silo), then spend it all on Precision Cutting."""
+    have, lv = c.res.get("twigs", 0), int(cpm._n(c.up.get("saw")))
+    k = cpm.saw_levels(lv, mark)
+    m, m2 = silo_mult(peak), silo_mult(mark)
+    more = (1 + .1 * (lv + k)) / (1 + .1 * lv) - 1
+    return Goal(id=f"carp:saw:save:{mark:.0f}", category="Nest",
+                title=f"Save twigs to {fmt(mark)}, then buy Precision Cutting → ~lvl {lv + k} for Legacy projects",
+                detail=f"Have {fmt(have)}. Grain Silo counts the most twigs you've ever held ({fmt(peak)}): holding {fmt(mark)} once "
+                       f"raises it x{m:.2f} → x{m2:.2f} ({pct(m2 / m - 1)} popcorn and seeds) for good. Then spend them all: "
+                       f"~{k} Precision Cutting levels, {pct(more)} planks. The Silo doesn't drop when you spend, and saving first "
+                       f"hardly slows Legacy down.",
+                progress=min(1.0, have / mark), eta_s=max(0.0, mark - have) / rate * 3600, action_now=False,
+                check={"kind": "nest_at_least", "path": ["resources", "twigsPeak"], "value": mark}, extra={"bonus": 4})
+
+
 def _legacy_goal(c: "cpm.Carpentry", rates: dict) -> list[Goal]:
     """Legacy projects, once every building and open home is done: they only add planks, so they're never a main goal."""
     lg = c.legacy()
     if not lg:
         return []
     need, have, rate = lg["cost"] - lg["paid"], c.res.get("plank", 0), rates.get("plank") or 0
+    rest = sum((k + 3) ** 2 for k in range(lg["n"], cpm.LEGACY_MAX + 1)) * cpm.LEGACY_PLANKS - lg["paid"]
     other = [i for i in c.riverside() if i["cost"]["plank"] and not i["lock"]]
     ready = have >= need and not other
     return [Goal(id=f"carp:legacy:{lg['n']}", category="Nest",
@@ -2189,7 +2213,9 @@ def _legacy_goal(c: "cpm.Carpentry", rates: dict) -> list[Goal]:
                         f"{lg['n']} costs {fmt(lg['cost'])} planks, {fmt(need)} still to deliver (have {fmt(have)}). You can deliver part of "
                         f"it at any time and it's saved. "
                         + ("Buy the Riverside items that cost planks first. " if other else "Nothing else needs your planks now. ")
-                        + "It only makes more planks: +1% each for the first 10 projects, then +0.25%. It survives Evolution.",
+                        + "It only makes more planks: +1% each for the first 10 projects, then +0.25%. It survives Evolution. "
+                        + f"All projects to {cpm.LEGACY_MAX} take {fmt(rest)} more planks; Precision Cutting is the best way to speed "
+                          "them up.",
                  progress=min(1.0, (lg["paid"] + have) / lg["cost"]),
                  eta_s=0.0 if ready else (max(0.0, need - have) / rate * 3600 if rate else None), action_now=ready,
                  check={"kind": "nest_at_least", "path": ["carpentry", "colony", "legacy", "completed"], "value": lg["n"]},
@@ -2654,6 +2680,40 @@ def _h(sec: float | None) -> str:
     return f"{sec:.0f}s" if sec < 90 else (f"{sec / 60:.0f} min" if sec < 5400 else f"{sec / 3600:.1f} h")
 
 
+def _sparrow_drain_goals(sp: "cm.Sparrow", inc: float, pct: float, res_mult: float) -> list[Goal]:
+    """Full flock, spawn bonus maxed (Rebirb 36+): a Rebirb only makes feeding slightly cheaper and costs the flock, so drain
+    for Resonance now and then and don't Rebirb."""
+    p, d, out = sp.prestige, cm.drain_plan(sp, inc, pct), []
+    stop = f"{d['stop']:,}"
+    if sp.auto_rebirb:
+        out.append(Goal(id="sparrow:auto-rebirb:off", category="Sparrow", title="Turn Sparrow Auto-Rebirb OFF",
+                        detail=f"Your popcorn spawn bonus is maxed since Rebirb {cm.SPAWN_MAX_PRESTIGE}. More Rebirbs only make seed feeding "
+                               f"slightly cheaper, and each one resets you to 1 sparrow and wipes the XP you could drain into Resonance.",
+                        eta_s=0, action_now=True, check={"kind": "flag_is", "path": ["sparrowAutoRebirbEnabled"], "value": False}))
+    if sp.draining:
+        return out + [Goal(id="sparrow:drain-off", category="Sparrow", title=f"Turn Sparrow draining off at about lvl {stop}",
+                           detail=f"The flock doesn't feed while draining. Below about lvl {cm.speed_cap_level(sp):,} your sparrows also fly slower, "
+                                  f"and there's hardly any XP left to bank. You're at lvl {sp.level:,}.",
+                           eta_s=0, action_now=True, check={"kind": "flag_is", "path": ["isDrainingSparrow"], "value": False}, extra={"bonus": 8})]
+    why = (f"Don't Rebirb: the spawn bonus is maxed, so Rebirb #{p + 1} would only make seed feeding "
+           f"{(1 - cm.feed_prestige_mult(p) / cm.feed_prestige_mult(p + 1)) * 100:.1f}% cheaper and reset you to 1 sparrow. "
+           if p < cm.MAX_PRESTIGE else "")
+    ready = d["gain"] >= cm.DRAIN_GAIN
+    if not ready and d["eta_s"] == math.inf:
+        return out
+    title = f"Drain the Sparrow to about lvl {stop} (+{d['gain'] * 100:.0f}% popcorn and seeds)" if ready else \
+            f"Let the flock feed ~{_h(d['eta_s'])} more, then drain to about lvl {stop}"
+    now = (f"Resonance x{res_mult:.2f} → x{res_mult * (1 + d['gain']):.2f}. Turn draining on for ~{_h(d['secs'])}, then off by hand at about lvl {stop} "
+           f"so feeding goes on. " if ready else
+           f"At about lvl {d['at_level']:,} (now {sp.level:,}) a drain adds +{cm.DRAIN_GAIN * 100:.0f}% popcorn and seeds. Nothing to do until then: "
+           f"seed feeding runs on its own. ")
+    out.append(Goal(id=f"sparrow:drain:{int(20 * math.log10(1 + max(0.0, sp.resonance)))}", category="Sparrow", title=title,
+                    detail=now + f"Below lvl {stop} your sparrows fly slower for almost no extra Resonance. {why}Resonance resets on Evolution.",
+                    progress=min(1.0, d["gain"] / cm.DRAIN_GAIN), eta_s=d["eta_s"], action_now=ready,
+                    check={"kind": "path_at_least", "path": ["sparrowResonanceXP"], "value": sp.resonance * 1.01 + 1}, extra={"bonus": 5}))
+    return out
+
+
 def gen_sparrow(ctx: dict, rates: dict) -> list[Goal]:
     save, out = ctx["save"], []
     sp = cm.Sparrow.from_save(save)
@@ -2681,7 +2741,9 @@ def gen_sparrow(ctx: dict, rates: dict) -> list[Goal]:
     pct = 100 if inc > 0 and sp.feed_seed_cost(sp.level, 100, inc) <= 0.5 * inc else sp.feed_pct
     res_mult = cm.resonance_mult(sp.resonance)
     # 2. rebirb / bank Resonance
-    if sp.count >= sp.max_count:
+    if sp.count >= sp.max_count and p >= cm.SPAWN_MAX_PRESTIGE and sp.evo >= 2:
+        out += _sparrow_drain_goals(sp, inc, pct, res_mult)
+    elif sp.count >= sp.max_count:
         req = sp.req()
         l_star = cm.sp_level_for(req)
         bank_h = cm.best_bank_hours(sp, inc, pct) if inc > 0 else 0.0
@@ -3980,6 +4042,20 @@ def gen_silo(ctx: dict, rates: dict) -> list[Goal]:
 def apply_twig_budget(ctx: dict, rates: dict, goals: list[Goal]) -> list[Goal]:
     """Grain Silo: held twigs multiply popcorn & seeds, so a twig purchase must beat holding."""
     save = ctx["save"]
+    rate = rates.get("twigs") or 0
+    if rate and (peak_silo(save) or not silo_owned(save)) and cpm.Carpentry(save).legacy():
+        for g in goals:             # slow Nest shop buys lose to Precision Cutting while Legacy projects are open
+            ex = g.extra or {}
+            if not g.id.startswith("nest:") or goal_currency(g) != "twigs" or not ex.get("cost") or not ex.get("twig_gain"):
+                continue
+            h = ex["cost"] / (ex["twig_gain"] * rate)
+            if h > cpm.LEGACY_PAYBACK_H:
+                g.detail = (f"Skip this for now: it takes ~{_h(h * 3600)} to earn its twigs back. They do more in Precision Cutting, "
+                            "for Legacy projects. ") + g.detail
+                g.extra = {**ex, "held": "hold twigs", "penalty": 35}
+                g.action_now, g.eta_s = False, None
+                g.title += " (hold twigs)"
+        return goals
     if not silo_owned(save) or peak_silo(save):
         return goals
     t, rate = silo_twigs(save), rates.get("twigs") or 0

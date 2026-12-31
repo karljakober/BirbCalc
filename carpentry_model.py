@@ -555,23 +555,69 @@ def tools_open(c: "Carpentry") -> int:
     return t
 
 
-def sawmill_plan(c: "Carpentry", wood_per_h: float, twigs_per_h: float = 0.0) -> dict:
+# While Legacy projects are open. Grain Silo counts the most twigs you've ever held, so twigs do double duty: save up to a
+# new peak (popcorn & seeds for good), then spend them all on Precision Cutting. Simulated to Legacy 50, saving first
+# delays it by hours out of ~7 weeks, because Precision Cutting's later levels cost more and add less.
+LEGACY_WOOD_HOURS = 24.0      # wood has no other use then: Forest Management / Timber Recovery levels up to this much income
+TWIG_MARK = 1e8               # peaks to aim for: this x 2^k (each doubling = +1.11 on the Silo multiplier)
+TWIG_SAVE_HOURS = 120.0       # don't save when filling up to the next peak takes longer than this
+LEGACY_PAYBACK_H = 48.0       # Nest shop twig buys that take longer to pay for themselves lose to Precision Cutting
+
+
+def twig_phase(c: "Carpentry", peak: float, twigs_per_h: float) -> dict | None:
+    """None without an open Legacy project, else {"save": twigs to save up to, or 0 = spend on Precision Cutting now}.
+    At or past the last peak passed -> spend; below it -> save for the next one. peak 0 = no Grain Silo."""
+    if not c.legacy():
+        return None
+    held = c.res.get("twigs", 0)
+    if peak < TWIG_MARK or twigs_per_h <= 0:
+        return {"save": 0.0}
+    last = TWIG_MARK * 2 ** math.floor(math.log2(peak / TWIG_MARK) + 1e-9)
+    nxt = 2 * last
+    return {"save": 0.0 if held >= last or nxt / twigs_per_h > TWIG_SAVE_HOURS else nxt}
+
+
+def saw_levels(level: int, twigs: float, wood: float = math.inf) -> int:
+    """Precision Cutting levels these twigs and this wood buy."""
+    n = 0
+    while level + n < 999:
+        cst = level_cost("saw", level + n)
+        twigs, wood = twigs - cst["twigs"], wood - cst["wood"]
+        if twigs < 0 or wood < 0:
+            break
+        n += 1
+    return n
+
+
+def _wood_gain(key: str, level: int) -> float:
+    """Relative gain of the next Forest Management (twigs) or Timber Recovery (wood) level."""
+    if key == "forestry":
+        return forestry_mult(level + 1) / forestry_mult(level) - 1
+    return 0.15 if level < 25 else 0.15 / (1 + 0.15 * (level - 25))
+
+
+def sawmill_plan(c: "Carpentry", wood_per_h: float, twigs_per_h: float = 0.0, phase: dict | None = None) -> dict:
     """Final level and levels affordable today for Forest Management, Timber Recovery, Precision Cutting and the tools,
     planned from one pool of wood, twigs and planks so the "now" levels always fit together.
     Targets: a Forest Management / Timber Recovery level is worth it while it costs at most WOOD_HOURS of wood income
     (both go to 5 before the Sawmill workshop); a Precision Cutting level while its wood and twigs each cost at most
     WOOD_HOURS of income, scaled down once it adds less than Forest Management's 8%; tools go to the highest open tier.
     Claims on the pool: an open Workbench, then tools, then the cheapest wood level, after the wood held back for the
-    workshop (600) or for Reinforced Rows/Beds planks (plank_reserve). Returns key -> {"from", "now", "target",
+    workshop (600) or for Reinforced Rows/Beds planks (plank_reserve). phase (twig_phase, Legacy open): Precision Cutting
+    takes every twig you have, or is left out while you save; the wood levels go up to LEGACY_WOOD_HOURS, best gain per
+    wood first. Returns key -> {"from", "now", "target",
     "cost": of the 'now' levels, "next": of the first level, "rest": from 'now' to the target, "left": pool after the plan}."""
     need5 = not c.workshop
-    cap = WOOD_HOURS * max(0.0, wood_per_h)
+    cap = (LEGACY_WOOD_HOURS if phase else WOOD_HOURS) * max(0.0, wood_per_h)
     twig_cap = WOOD_HOURS * max(0.0, twigs_per_h)
     cur = {k: int(_n(c.up.get(k))) for k in ("forestry", "timber")}
-    if c.workshop and (_n(c.up.get("saw")) or c.workbench >= 2):
+    if c.workshop and (_n(c.up.get("saw")) or c.workbench >= 2) and not (phase and phase["save"]):
         cur["saw"] = int(_n(c.up.get("saw")))
     target = {}
     for k, t in cur.items():
+        if k == "saw" and phase:
+            target[k] = min(999, t + max(1, saw_levels(t, c.res.get("twigs", 0), c.res.get("wood", 0))))
+            continue
         while t < 999:
             cst = level_cost(k, t)
             share = min(1.0, saw_gain(t) / 0.08) if k == "saw" else 1.0
@@ -610,7 +656,8 @@ def sawmill_plan(c: "Carpentry", wood_per_h: float, twigs_per_h: float = 0.0) ->
         opts = [o for o in opts if o[1]["twigs"] <= left["twigs"]]
         if not opts:
             break
-        k, cst = min(opts, key=lambda o: o[1]["wood"])
+        k, cst = min(opts, key=(lambda o: (o[0] != "saw", o[1]["wood"] / _wood_gain(o[0], lv[o[0]]) if o[0] != "saw" else 0))
+                     if phase else (lambda o: o[1]["wood"]))
         if not fits(cst):
             break
         pay(cst)

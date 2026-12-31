@@ -26,7 +26,7 @@ WEIGHT = {"popcorn": {"popcorn_mult": 1.0, "production_mult": 1.0, "golden_popco
           "mine": {"mine_damage_mult": 1.0, "mine_brute_ore_mult": 1.0, "mine_gold_mult": .3}}
 FX = {"popcorn": tuple(WEIGHT["popcorn"]), "mine": tuple(WEIGHT["mine"]), "expedition": bm.PARROT_COMBAT,
       "portal": (*ptm.EFFECTS, ptm.GLOBAL), "fishing": ("reel_speed_mult", "xp_mult")}
-XP_WEIGHT = .1               # fishing: xp_mult (fishing XP and Moneta) next to fish per hour, which matters most
+XP_WEIGHT = .1               # fishing: xp_mult (Moneta per catch) next to fish per hour, which matters most
 GOOD_ENOUGH = .6             # a hybrid covers its role at 60% of the gain the best pair would give at legendary
 LONG_SHOT_H = 100
 
