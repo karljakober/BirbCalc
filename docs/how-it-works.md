@@ -440,6 +440,26 @@ In the game's `getPopcornCollectionMultiplier`, Sandstorm Harvest (`d_desert_pop
 - **Gear:** only what you own. Expedition floors and the Mine Pond get one rod, hook and lure per place: the setup expected to collect everything missing there soonest. The Bridge and Nest River get one setup per bait. No bait changes what bites on Expedition floors or in the Mine.
 - **Times:** your own fishing for 90% odds of that fish, assuming Hook Memory is set to it when you own it and it at least halves the time. Over 100 hours is called a long shot. Copies the game holds back for unlocks are counted in.
 - **Mine Pond:** the game treats it as Expedition floor 10001. It only needs the Mine entrance on Floor 1 open.
+- **Shinies:** once every species is donated (or better kept back, see below), the section lists the shinies you haven't donated instead, and a "Hunt shiny fish" step (`_shiny_hunt_goal`) names the spot to start with. `shiny_hunt.py` picks one setup per bait or floor: the one that gives any missing shiny soonest, from each fish's catch chance × shiny chance, with pity, the Legend Lure and shiny bait (when you can pay for 24 h of it). Fish that setup can't catch are marked ↻ with the gear they need. The Seagulls switch to new shinies by themselves.
+- **Shiny Hooks (🪝):** a Shiny Hook (Fish Market workshop, game `jN`/`iQ`) gives every catch of its fish a second, separate shiny roll while Hook Memory is on that fish. Lures, shiny bait, pity and contracts don't change that roll. It grows with each miss up to a cap, and resets on a shiny:
+
+  | Rarity | Costs (regular fish) | First chance | Per miss | Cap |
+  |---|---|---|---|---|
+  | Common | 50 | 0.01% | +0.001% | 0.1% |
+  | Uncommon | 25 | 0.05% | +0.01% | 0.5% |
+  | Rare | 10 | 0.1% | +0.02% | 1% |
+  | Epic | 5 | 0.5% | +0.1% | 5% |
+  | Legendary | 2 | 2% | +1% | 10% |
+  | Mythic and the four Phantoms | 1 | 5% | +5% | 25% |
+
+  `sh.hook_hunt` works out the time to a shiny with the hook, Hook Memory and the normal roll together. The list uses it for shinies that would otherwise take 10 h or more, when it's at least 20% quicker. The hunt step (`_hook_hunt_goal`) takes them one at a time, soonest first, and stays on your current Hook Memory target.
+- **Which fish to keep instead of donating** (`sh.hold`): Pro Lure makes species you haven't donated bite 3× as often, and donating a regular one ends that. Legend Lure only raises the small normal shiny roll by half. For a rare fish nearly all of the shiny chance is the hook, so more catches win: with Hook Memory, 3× the weight means a catch about 1.7× as often. The shiny also fills the regular spot, for full points, so all that waits is the bonus for completing that Aquarium set (+1.9% Golden Popcorn or Parrot damage in the save this was tested on). The app says to keep a fish when all of these are true:
+  - it's legendary or mythic, and you haven't donated it;
+  - you've earned every Aquarium milestone (before that, points now are worth more);
+  - you own Hook Memory and Pro Lure, and a rod that can catch it;
+  - keeping it finds the shiny at least 5 h sooner on average.
+
+  Everything else should be donated right away. For fish you've already donated, Legend Lure is right. Breeding leaves alone the copies the hook costs.
 
 ### Aquarium donations: shinies and Expedition fish
 - Any species can be housed, including Expedition fish (`exp_f*`), so the donate goal counts them. "Catch missing species" still covers only bridge-pool fish.

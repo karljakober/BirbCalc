@@ -33,6 +33,7 @@ import dave_model as dvm
 import market_model as mkm
 import seagull_model as sgm
 import carpentry_model as cpm
+import shiny_hunt as sh
 import mine_model as mnm
 
 HERE = Path(__file__).parent
@@ -803,7 +804,8 @@ def gen_fishing(ctx: dict, rates: dict) -> list[Goal]:
         prev = r
     # 3. donate fish to aquarium
     plan = fm.aquarium_plan(s)
-    safe, shiny = plan["donatable"], plan.get("shiny") or []
+    hold = sh.hold(s, ctx["save"])                                # keep these until their shiny (Pro Lure)
+    safe, shiny = [f for f in plan["donatable"] if f["id"] not in hold], plan.get("shiny") or []
     keep = roles(ctx).keep_shinies() if shiny else set()          # last copies for Portal record attempts
     kept = [x["fish"]["name"] for x in shiny if x["fish"]["id"] in keep]
     shiny = [x for x in shiny if x["fish"]["id"] not in keep]
@@ -842,7 +844,9 @@ def gen_fishing(ctx: dict, rates: dict) -> list[Goal]:
     for g in sorted(plan["groups"], key=lambda g: g["hours_all"])[:4]:
         if g["bait"] is None:
             continue
-        ids = [x["fish"]["id"] for x in g["targets"]]
+        ids = [x["fish"]["id"] for x in g["targets"] if x["fish"]["id"] not in hold]
+        if not ids:
+            continue
         lock = " (needs Pro Lure)" if g["locked_lure"] else ""
         loc = g.get("loc") or fm.BRIDGE
         at = f" at {fm.LOC_NAME[loc]}" if loc != fm.BRIDGE else ""
@@ -856,6 +860,8 @@ def gen_fishing(ctx: dict, rates: dict) -> list[Goal]:
                                          "gear": " + ".join([f"{fm.ROD[g['rod']]['name']} rod", fm._iname(g["bait"]),
                                                              fm._iname(g["hook"]) if g["hook"] else "no hook",
                                                              fm._iname(g["lure"]) if g["lure"] else "no lure"]) + lock}]}))
+    # 5b. every species donated (or kept back): hunt the shinies, where a new one comes soonest, and the rare ones by hook
+    out += _hook_hunt_goal(ctx) + _shiny_hunt_goal(ctx)
     # 6. unlock hooks / lures paid in fish, with their prerequisites (previous hook, rod tier, fishing level, Aquarium)
     owned_items = set(s.unlocked_hooks + s.unlocked_lures)
     leads_to: dict[str, list[str]] = {}
@@ -896,6 +902,105 @@ def gen_fishing(ctx: dict, rates: dict) -> list[Goal]:
                         extra={"penalty": 10 if blocked else 0, "bonus": 5 if lead else 0, "requires": pre["ids"],
                                **({"gear": [gear_item(c["id"], bs[0])]} if bs and h < c["count"] else {})}))
     return out
+
+
+HOLD_WHY = ("Why not donate it now? Pro Lure makes fish you haven't donated bite 3x as often, and donating a regular one ends "
+            "that. A rare shiny mostly comes from its Shiny Hook, a separate roll on every catch of that fish that Legend Lure "
+            "doesn't help, so catching it more often is what counts. The shiny fills both spots, for full points.")
+
+
+def _hook_hunts(ctx: dict) -> list[dict]:
+    """shiny_hunt.hook_hunts you can fish for now; the Hook Memory target first once you've put work into it."""
+    if "_hookhunts" not in ctx:
+        s, hm = ctx["setup"], fm.hm_state(ctx["save"])
+        mine = ctx["save"].get("floorOneMineEntranceOpened") is True
+        hs = [h for h in sh.hook_hunts(s, ctx["save"], roles(ctx).keep_shinies()) if
+              (mine if h["floor"] == sh.MINE_FLOOR else not h["floor"] or not floor_gate(ctx, h["floor"]))]
+        ctx["_hookhunts"] = sorted(hs, key=lambda h: h["fish"]["id"] != hm["target"] or
+                                   not (hm["misses"] or h["owned"] or h["have"] >= h["cost"]))
+    return ctx["_hookhunts"]
+
+
+def hook_step(ctx: dict, f: dict, h: dict) -> str:
+    """The next thing to do for a shiny by Shiny Hook."""
+    on = fm.hm_state(ctx["save"])["target"] == f["id"]
+    first = "" if on else "set Hook Memory to it, "
+    if h["owned"]:
+        return first + "keep fishing until it's shiny (you have its Shiny Hook)"
+    if h["have"] >= h["cost"]:
+        return first + f"buy its Shiny Hook for {h['cost']} regular (have {h['have']})" + ", then keep fishing"
+    return first + f"catch {h['cost'] - h['have']} more for its Shiny Hook ({h['have']}/{h['cost']})"
+
+
+def _hook_hunt_goal(ctx: dict) -> list[Goal]:
+    s, hunts = ctx["setup"], _hook_hunts(ctx)
+    if not hunts:
+        return []
+    h = hunts[0]
+    f, b, on = h["fish"], h["b"], fm.hm_state(ctx["save"])["target"] == h["fish"]["id"]
+    where = "the Mine Pond" if h["floor"] == sh.MINE_FLOOR else fm.floor_label(h["floor"]) if h["floor"] else fm.LOC_NAME[b["loc"] or fm.BRIDGE]
+    gear = " + ".join([f"{fm.ROD[b['rod']]['name']} rod", *(fm._iname(b[k]) for k in ("bait", "hook", "lure") if b[k])])
+    buy = not h["owned"] and h["have"] >= h["cost"]
+    if buy:
+        stage, title = "buy", f"Buy the Shiny Hook for {f['name']}" + (" (don't donate it yet)" if h["hold"] else "")
+        check = {"kind": "shiny_hook", "id": f["id"]}
+    elif h["owned"]:
+        stage, title = "shiny", f"Fish for a shiny {f['name']} with its Shiny Hook" + (" (don't donate a regular one)" if h["hold"] else "")
+        check = {"kind": "shiny_caught", "id": f["id"]}
+    else:
+        n = h["cost"] - h["have"]
+        stage, title = "catch", f"Catch {n} {f['name']} for its Shiny Hook" + (" (keep it, don't donate it)" if h["hold"] else "")
+        check = {"kind": "fish_at_least", "counts": {f["id"]: s.inventory.get(f["id"], 0) + n}}
+    after = [x for x in hunts[1:] if x["hours"] <= 8760][:5]
+    detail = (f"Next: {hook_step(ctx, f, h)}. The hook only works while Hook Memory is on {f['name']}. The next catch then has a "
+              f"{h['chance'] * 100:.3g}% chance to be shiny, more after every miss, up to {h['cap']:.0%}. Expect the shiny after "
+              f"~{hours_txt(h['mean'])} of your own fishing ({hours_txt(h['hours'])} for 90% odds), ~{h['catches']:.0f} catches. "
+              f"Wear {gear} at {where}. "
+              + (f"{HOLD_WHY} For {f['name']} that's ~{hours_txt(h['mean'])} instead of ~{hours_txt(h['donated'])}. "
+                 if h["hold"] else "")
+              + ("After that: " + ", ".join(f"{x['fish']['name']} (~{hours_txt(x['mean'])}{', keep it too' if x['hold'] else ''})"
+                                            for x in after) + "." if after else ""))
+    eta = 0.0 if buy else (h["mean"] if h["owned"] else h["mean"] * (h["cost"] - h["have"]) / max(1.0, h["catches"])) * 3600
+    return [Goal(id=f"aq:hook:{f['id']}:{stage}", category="Aquarium", title=title, detail=detail, eta_s=eta, action_now=buy and on,
+                 check=check, extra={"eta_bonus": 15, "gear": [{"fish": f["name"], "where": where, "gear": gear}]})]
+
+
+def _hook_reserve(ctx: dict, reserved: dict) -> dict:
+    """Breeding leaves the regular fish a Shiny Hook costs: those you keep back, and the one you're hunting."""
+    out = dict(reserved)
+    for k, h in enumerate(_hook_hunts(ctx)):
+        if (h["hold"] or k == 0) and not h["owned"]:
+            out[h["fish"]["id"]] = out.get(h["fish"]["id"], 0) + h["cost"]
+    return out
+
+
+def _shiny_hunt_goal(ctx: dict) -> list[Goal]:
+    s: fm.Setup = ctx["setup"]
+    if not sh.ready(s, ctx["save"]):
+        return []
+    mine_open = ctx["save"].get("floorOneMineEntranceOpened") is True
+    hunts = [g for g in sh.groups(s, ctx["save"], roles(ctx).keep_shinies()) if g["rod"] and (
+        not g["floor"] or (mine_open if g["floor"] == sh.MINE_FLOOR else not floor_gate(ctx, g["floor"])))]
+    if not hunts:
+        return []
+    g, total, have = hunts[0], len(GD["fish"]), len(s.shiny_released)
+    where = "the Mine Pond" if g["floor"] == sh.MINE_FLOOR else fm.floor_label(g["floor"]) if g["floor"] else fm.LOC_NAME[g["loc"]]
+    easy = [x for x in g["fish"] if not x["other"] and not x["rare"]] or g["fish"][:1]
+    near = [x for x in easy if x["hours"] <= LONG_SHOT_H] or easy[:1]
+    names = ", ".join(f"{x['fish']['name']} (~{hours_txt(x['hours'])})" for x in near[:6])
+    gear = " + ".join([f"{fm.ROD[g['rod']]['name']} rod", *(fm._iname(g[k]) for k in ("bait", "hook", "lure") if g[k])])
+    ids = [x["fish"]["id"] for x in near]
+    return [Goal(id=f"aq:shiny:{g['floor'] or g['loc']}:{g['bait'] or 'none'}", category="Aquarium",
+                 title=f"Hunt shiny fish at {where}" + (f" with {fm._iname(g['bait'])}" if g["bait"] else "")
+                       + f" ({len(near)} within reach there)",
+                 detail=f"Your regular fish are done, so now it's the shinies: {have}/{total} donated. Each one doubles its Aquarium "
+                        f"points and raises your shiny chance. This spot gives a new one soonest, every ~{hours_txt(g['next_h'])} at "
+                        f"first: {names}{' and more' if len(near) > 6 else ''} (90% odds each). Wear {gear}."
+                        + (f" The bait costs ~{fmt(g['bait_per_hour'])} Moneta an hour." if g["bait_per_hour"] else "")
+                        + " The Aquarium section lists every shiny you're missing.",
+                 progress=have / total, eta_s=max(x["hours"] for x in near) * 3600,
+                 check={"kind": "in_aquarium", "ids": [], "shiny": ids},
+                 extra={"eta_bonus": 15, "gear": [{"fish": "shiny " + ", ".join(x["fish"]["name"] for x in near), "where": where, "gear": gear}]})]
 
 
 def hours_txt(h: float) -> str:
@@ -999,6 +1104,16 @@ def hm_candidates(ctx: dict) -> list[dict]:
             out.append({"fid": fid, "name": f["name"], "b": b, "where": gear_item(fid, b)["where"], "n": n, "t": ht,
                         "why": f"need {left} more for crafting" if left else "new Aquarium species"})
     out.sort(key=lambda c: c["t"]["h1"])
+    craft = [c for c in out if c["why"].startswith("need")]
+    hunts = _hook_hunts(ctx)
+    if hunts and sh.ready(s, ctx["save"]):               # shinies by Shiny Hook, soonest first
+        out = craft
+    seen = {c["fid"] for c in out}
+    for h in hunts:
+        fid, b = h["fish"]["id"], {**h["b"], "per_hour": h["b"]["p"] * h["b"]["fph"]}
+        if fid not in seen:
+            out.append({"fid": fid, "name": h["fish"]["name"], "b": b, "where": gear_item(fid, b)["where"], "n": 1,
+                        "t": hm_time(ctx, fid, b), "why": "for its shiny: a Shiny Hook only works on the Hook Memory target"})
     ctx["_hm"] = out
     return out
 
@@ -1145,7 +1260,8 @@ def gen_manual_floor_fish(ctx: dict) -> list[Goal]:
     out, by_floor = [], {}
     for f in fm.GD["fish"]:
         fl = int(f.get("expeditionFloor") or 0) if f.get("type") == "expedition" else 0
-        if not (0 < fl < 1000) or f["id"] in s.in_aquarium or f["id"] in s.housed_flag:
+        if not (0 < fl < 1000) or f["id"] in s.in_aquarium or f["id"] in s.housed_flag \
+                or f["id"] in sh.hold(s, ctx["save"]):
             continue
         if s.inventory.get(f["id"], 0) > 0 or fm.reserved_count(s, f["id"]):
             continue        # a copy in the bag: the donate goal; held for a rod: the rod goal (it comes back after)
@@ -3210,7 +3326,7 @@ def _role_gain_txt(ctx: dict, role: str, g: float) -> str:
 def _role_hybrid_goal(ctx: dict, role: str, rates: dict) -> Goal | None:
     """Breed (or FUSE) a hybrid for one goal, when you have none that comes close to the best pair you could breed."""
     save, ro, inv = ctx["save"], roles(ctx), ctx["setup"].inventory
-    reserved = bm.reserved_fish(save, GD)
+    reserved = _hook_reserve(ctx, bm.reserved_fish(save, GD))
     moneta = have_amount(ctx, "monetariaMoneta")
     h, g = ro.best_hybrid(role)
     free = len(ro.hybrids) < ro.slots
@@ -3267,7 +3383,7 @@ def _hybrid_overview(ctx: dict) -> list[Goal]:
     if not ro.hybrids or ro.slots < 3 and not ro.goal:
         return []
     want, rows, done = ro.order()[:ro.slots], [], 0
-    reserved = bm.reserved_fish(ctx["save"], GD)
+    reserved = _hook_reserve(ctx, bm.reserved_fish(ctx["save"], GD))
     for r in want:
         h, g = ro.best_hybrid(r)
         ps = ro.pairs(r, reserved)
@@ -3391,7 +3507,7 @@ def _gen_main_hybrids(ctx: dict, rates: dict) -> list[Goal]:
         return []
     st, out = bm.state(save), []
     twigs = have_amount(ctx, "twigs")
-    reserved = bm.reserved_fish(save, GD)
+    reserved = _hook_reserve(ctx, bm.reserved_fish(save, GD))
     pairs = bm.best_pairs(save, fm.FISH, reserved=reserved)
     if not st.get("unlocked"):
         tr = rates.get("twigs") or 0
@@ -6635,6 +6751,10 @@ def is_done(check: dict, ctx: dict) -> bool:
         return all(c.get("id") != check["id"] for c in (mk.get("contractOffers") or []) + (mk.get("acceptedContracts") or []))
     if k == "in_aquarium":
         return all(i in s.in_aquarium for i in check["ids"]) and all(i in s.shiny_released for i in check.get("shiny", []))
+    if k == "shiny_hook":
+        return check["id"] in sh._hooks(save)
+    if k == "shiny_caught":
+        return check["id"] in s.shiny_released or s.shiny_inventory.get(check["id"], 0) > 0
     if k == "have_or_housed":
         return all(i in s.in_aquarium or s.inventory.get(i, 0) > 0 for i in check["ids"])
     if k == "fish_at_least":
@@ -7629,7 +7749,7 @@ def gen_afk(ctx: dict, rates: dict, goals: list[Goal], hours: float) -> list[Goa
             "Permanent upgrades bought now keep working all night. Listed in the ⚡ Do now section.", now=True,
             ids=[x.id for x in buys])
     # --- what will be ready when you wake
-    skip = ("fish:", "aq:catch", "exp:boss", "market:fish:")      # these need you (or Birb) to do something else tonight + (() if evo_first else ("exp:", "evo:", "parrot:", "forge:", "quest:main"))
+    skip = ("fish:", "aq:catch", "aq:shiny", "aq:hook", "exp:boss", "market:fish:")      # these need you (or Birb) to do something else tonight + (() if evo_first else ("exp:", "evo:", "parrot:", "forge:", "quest:main"))
     wake = [x for x in goals if not x.action_now and x.eta_s and x.eta_s <= H * 3600 and x.category not in ("AFK", "Plan", "Main")
             and not x.id.startswith(skip)]
     if wake:

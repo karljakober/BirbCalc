@@ -1,4 +1,5 @@
 """Species you haven't donated to the Aquarium yet, grouped by where they bite, with the gear to wear there.
+Once every species is donated (or better kept back, shiny_hunt.hold), the same list for the shinies you haven't donated (shiny_hunt).
 
 - Bridge / Nest River: fishing_model.aquarium_plan's groups (one per bait), because baits decide what bites there.
 - Expedition floors and the Mine Pond: one setup per place, the one that collects everything missing there soonest.
@@ -9,6 +10,7 @@ from __future__ import annotations
 
 import birb_goals as bg
 import fishing_model as fm
+import shiny_hunt as sh
 
 MINE_FLOOR = 10001
 FASTER, SAVES_H = 1.25, 1       # mention a fish's own best setup when it's this much faster than the shared one and saves hours
@@ -87,10 +89,79 @@ def _why(s: fm.Setup, f: dict) -> str:
     return fm.catch_block(s, f["id"]) or "not catchable with your gear"
 
 
+def _spot(g: dict) -> tuple[str, str]:
+    """(place, how to fish there) of a shiny hunt."""
+    fl = g["floor"]
+    if not fl:
+        return fm.LOC_NAME[g["loc"]].replace("the ", ""), fm.LOC_HOW[g["loc"]].capitalize()
+    return _place(fl), ("Fish the pond in the Mine" if fl == MINE_FLOOR else "Fish the water on that floor during a run"
+                        + ("; a Seagull on this route can find these too" if fl in fm.SEAGULL_FLOORS else "; Seagulls can't fish here"))
+
+
+def _hold(ctx: dict) -> list[dict]:
+    """Fish to keep undonated until their shiny (shiny_hunt.hold), for the page's "Keep these" box."""
+    return [{"name": fm.name(i), "step": bg.hook_step(ctx, fm.FISH[i], h), "time": bg.hours_txt(h["mean"]),
+             "late": bg.hours_txt(h["donated"])}
+            for i, h in sorted(sh.hold(ctx["setup"], ctx["save"]).items(), key=lambda x: x[1]["mean"])]
+
+
+def _shinies(ctx: dict) -> dict:
+    """missing() for shinies: the hunts of shiny_hunt.groups, by place."""
+    s: fm.Setup = ctx["setup"]
+    keep = bg.roles(ctx).keep_shinies()
+    held = {f["id"]: s.shiny_inventory.get(f["id"], 0) for f in fm.GD["fish"]}
+    places: dict[str, dict] = {}
+    for g in sh.groups(s, ctx["save"], keep):
+        if not g["rod"]:
+            for x in g["fish"]:
+                fl = x["fish"].get("expeditionFloor") or 0
+                loc = next((l for l in fm.LOC_NAME if fm.fish_at(x["fish"], l)), fm.BRIDGE)
+                name, how = _spot({"floor": fl, "loc": loc})
+                p = places.setdefault(name, {"name": name, "how": how, "gate": _gate(ctx, fl) if fl else None, "setups": []})
+                if not p["setups"] or p["setups"][-1]["gear"]:
+                    p["setups"].append({"gear": [], "fish": []})
+                p["setups"][-1]["fish"].append({"id": x["fish"]["id"], "name": x["fish"]["name"], "rarity": x["fish"]["rarity"],
+                                                "blocked": _why(s, x["fish"])})
+            continue
+        name, how = _spot(g)
+        p = places.setdefault(name, {"name": name, "how": how, "gate": _gate(ctx, g["floor"]) if g["floor"] else None, "setups": []})
+        rows = []
+        for x in g["fish"]:
+            f, o = x["fish"], x["alone"]
+            row = {"id": f["id"], "name": f["name"], "rarity": f["rarity"], "oneIn": x["one_in"], "hours": x["hours"],
+                   "time": bg.hours_txt(x["hours"]) if x["hours"] < 8760 else "over a year", "longShot": x["hours"] > bg.LONG_SHOT_H, "other": x["other"], "tip": ""}
+            if o:
+                row["alone"] = (" + ".join(y["name"] for y in _gear(s, o, True) if y["name"] != "none")
+                                + ("" if x["other"] else f" (~{bg.hours_txt(o['hours'])})"))
+            if x["rare"]:
+                h = x["rare"]
+                row.update(rare=True, oneIn=1 / h["b"]["p"], alone=None, tip=(
+                    f"Shiny Hook: {bg.hook_step(ctx, f, h)}.\nEach catch of it then has a {h['chance'] * 100:.3g}% chance "
+                    f"to be shiny, up to {h['cap']:.0%}. Wear "
+                    + " + ".join(y["name"] for y in _gear(s, h["b"], not h["b"]["floor"]) if y["name"] != "none") + "."))
+            if held[f["id"]]:
+                row["note"] = (f"You have {held[f['id']]}, kept for your Portal record set. Donate a second one."
+                               if f["id"] in keep else "You have one, but it's locked in your bag. Unlock it to donate it.")
+            rows.append(row)
+        cost = f", ~{bg.fmt(g['bait_per_hour'])} Moneta of bait per hour" if g["bait_per_hour"] else ""
+        p["setups"].append({"gear": _gear(s, g, True), "fish": rows, "nextH": g["next_h"],
+                            "next": f"A new shiny every ~{bg.hours_txt(g['next_h'])} at first{cost}"})
+    inf = float("inf")
+    for p in places.values():
+        p["count"] = sum(len(g["fish"]) for g in p["setups"])
+    done = sum(f["id"] in s.shiny_released for f in fm.GD["fish"])
+    return {"shiny": True, "hold": _hold(ctx), "total": len(fm.GD["fish"]), "donated": done,
+            "donate": ["shiny " + x["fish"]["name"] for x in fm.shiny_donatable(s) if x["fish"]["id"] not in keep],
+            "places": sorted(places.values(), key=lambda p: (bool(p["gate"]), p["setups"][0].get("nextH", inf)))}
+
+
 def missing(save: dict) -> dict:
-    """{total, donated, donate: [names you can donate now], places: [{name, how, gate, setups: [{gear, fish}]}]}"""
+    """{total, donated, donate: [names you can donate now], places: [{name, how, gate, setups: [{gear, fish}]}]},
+    with shiny: true once it lists shinies, and hold: [{name, step, time, late}] (see _hold)"""
     ctx = bg.ctx_from_save(save)
     s: fm.Setup = ctx["setup"]
+    if sh.ready(s, save):
+        return _shinies(ctx)
     plan = fm.aquarium_plan(s, include_locked_lures=False)
     ready = {f["id"] for f in plan["donatable"]} | {x["fish"]["id"] for x in plan["shiny"]}
     left = [f for f in fm.GD["fish"] if f["id"] not in s.in_aquarium]
@@ -154,5 +225,5 @@ def missing(save: dict) -> dict:
         p["count"] = sum(len(g["fish"]) for g in p["setups"])
         p["quickest"] = p["setups"][0]["fish"][0].get("hours")
     return {"total": len(fm.GD["fish"]), "donated": len(fm.GD["fish"]) - len(left),
-            "donate": [f["name"] for f in left if f["id"] in ready],
+            "donate": [f["name"] for f in left if f["id"] in ready and f["id"] not in sh.hold(s, save)], "hold": _hold(ctx),
             "places": sorted(places.values(), key=lambda p: (bool(p["gate"]), p["quickest"] if p["quickest"] is not None else inf))}
