@@ -1,8 +1,21 @@
 """Extract Tauri-embedded (brotli) frontend assets from birb.exe.
 Usage: python tools/extract_assets.py <birb.exe> <outdir>
 Reads the exe only; writes compressed .br files + decompresses via the brotli CLI."""
-import re, struct, sys, subprocess
+import os, re, shutil, struct, sys, subprocess
 from pathlib import Path
+
+
+def find_brotli() -> str:
+    """The brotli CLI: BROTLI env var, PATH, or the copy that ships with Git for Windows (not on PowerShell's PATH)."""
+    for c in (os.environ.get("BROTLI"), shutil.which("brotli"),
+              r"C:/Program Files/Git/ucrt64/bin/brotli.exe", r"C:/Program Files/Git/mingw64/bin/brotli.exe",
+              r"C:/Program Files/Git/usr/bin/brotli.exe"):
+        if c and Path(c).exists():
+            return c
+    sys.exit("brotli not found: install it (or Git for Windows) or set BROTLI to brotli.exe")
+
+
+BROTLI = find_brotli()
 exe, out = Path(sys.argv[1]), Path(sys.argv[2])
 d = exe.read_bytes()
 pe = struct.unpack_from('<I', d, 0x3C)[0]
@@ -22,6 +35,9 @@ def va2off(v):
     for va, vsz, raw, rawsz in secs:
         if va <= v < va + rawsz: return raw + v - va
 names = set(re.findall(rb'/[A-Za-z0-9_/.\-]+\.(?:js|json|css|html|wasm|txt|svg)', d))
+# names can sit back to back ("/assets/X-Sheet.png/assets/maps-D.js"), which the pattern reads as one: try each piece too
+names |= {b'/assets/' + p for n in list(names) for p in n.split(b'/assets/')[1:]
+          if re.fullmatch(rb'[A-Za-z0-9_.\-]+\.(?:js|json|css|html|wasm|txt|svg)', p)}
 found = 0
 for n in sorted(names):
     for m in re.finditer(re.escape(n), d):
@@ -36,7 +52,7 @@ for n in sorted(names):
             dest.parent.mkdir(parents=True, exist_ok=True)
             br = dest.with_name(dest.name + '.br')
             br.write_bytes(d[doff:doff + dlen])
-            r = subprocess.run(['brotli', '-d', '-f', '-o', str(dest), str(br)], capture_output=True)
+            r = subprocess.run([BROTLI, '-d', '-f', '-o', str(dest), str(br)], capture_output=True)
             if r.returncode == 0:
                 br.unlink(); found += 1
                 print(f'{dest.stat().st_size:>10}  {n.decode()}')

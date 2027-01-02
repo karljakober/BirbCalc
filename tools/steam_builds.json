@@ -1,0 +1,188 @@
+[
+ {
+  "manifest": "4561195563309310300",
+  "source": "steamdb",
+  "date": "2026-10-02",
+  "time": "22:18:34"
+ },
+ {
+  "manifest": "7095035711173508692",
+  "source": "steamdb",
+  "date": "2026-10-02",
+  "time": "22:36:09"
+ },
+ {
+  "manifest": "8593093687011508945",
+  "source": "steamdb",
+  "date": "2026-10-02",
+  "time": "22:50:20"
+ },
+ {
+  "manifest": "7471669172791904994",
+  "source": "steamdb",
+  "date": "2026-10-03",
+  "time": "01:27:28"
+ },
+ {
+  "manifest": "8138631567496569380",
+  "source": "steamdb",
+  "date": "2026-10-03",
+  "time": "12:27:17"
+ },
+ {
+  "manifest": "3508712620189403923",
+  "source": "steamdb",
+  "date": "2026-10-03",
+  "time": "13:32:05"
+ },
+ {
+  "manifest": "4020282059634051374",
+  "source": "steamdb",
+  "date": "2026-10-05",
+  "time": "15:12:30"
+ },
+ {
+  "manifest": "5736613946895169951",
+  "source": "steamdb",
+  "date": "2026-10-05",
+  "time": "15:42:47"
+ },
+ {
+  "manifest": "426698297439584347",
+  "source": "steamdb",
+  "date": "2026-10-07",
+  "time": "19:29:41"
+ },
+ {
+  "manifest": "2667166321723802360",
+  "source": "steamdb",
+  "date": "2026-10-09",
+  "time": "01:56:52"
+ },
+ {
+  "manifest": "2761640327339728739",
+  "source": "steamdb",
+  "date": "2026-10-10",
+  "time": "01:08:15"
+ },
+ {
+  "manifest": "2464264210256940878",
+  "source": "steamdb",
+  "date": "2026-10-10",
+  "time": "14:22:54"
+ },
+ {
+  "manifest": "8166209316103070376",
+  "source": "steamdb",
+  "date": "2026-10-11",
+  "time": "19:00:00"
+ },
+ {
+  "manifest": "1878498080144154550",
+  "source": "steamdb",
+  "date": "2026-10-19",
+  "time": "04:09:12"
+ },
+ {
+  "manifest": "1736364612716861962",
+  "source": "steamdb",
+  "date": "2026-10-19",
+  "time": "15:17:26"
+ },
+ {
+  "manifest": "4121175313726411382",
+  "source": "steamdb",
+  "date": "2026-10-24",
+  "time": "14:42:54"
+ },
+ {
+  "manifest": "1501840846270124722",
+  "source": "steamdb",
+  "date": "2026-10-29",
+  "time": "01:44:07"
+ },
+ {
+  "manifest": "2167907442551842845",
+  "source": "steamdb",
+  "date": "2026-10-29",
+  "time": "04:44:55"
+ },
+ {
+  "manifest": "7019187457583259535",
+  "source": "steamdb",
+  "date": "2026-10-29",
+  "time": "21:10:54"
+ },
+ {
+  "manifest": "5102337708545171545",
+  "source": "steamdb",
+  "date": "2026-10-30",
+  "time": "19:25:40"
+ },
+ {
+  "manifest": "2902004300088519592",
+  "source": "steamdb",
+  "date": "2026-10-31",
+  "time": "19:06:26"
+ },
+ {
+  "manifest": "7460858960682880111",
+  "source": "steamdb",
+  "date": "2026-11-09",
+  "time": "01:11:31"
+ },
+ {
+  "manifest": "6692279405413731546",
+  "source": "steamdb",
+  "date": "2026-11-09",
+  "time": "16:22:02"
+ },
+ {
+  "manifest": "6439374289797810691",
+  "source": "steamdb",
+  "date": "2026-11-12",
+  "time": "12:18:05"
+ },
+ {
+  "manifest": "1768024921103251605",
+  "source": "steamdb",
+  "date": "2026-11-13",
+  "time": "01:19:11"
+ },
+ {
+  "manifest": "575516153863450929",
+  "buildid": 26757382,
+  "date": "2026-11-16",
+  "source": "content_log + steamdb",
+  "installed": "2026-12-20",
+  "time": "19:48:20"
+ },
+ {
+  "manifest": "1721755695851836486",
+  "source": "steamdb",
+  "date": "2026-12-25",
+  "time": "19:58:14"
+ },
+ {
+  "manifest": "3358970561624380842",
+  "source": "steamdb",
+  "date": "2026-12-25",
+  "time": "20:46:57"
+ },
+ {
+  "manifest": "5735977897621749570",
+  "buildid": 27678430,
+  "date": "2026-12-25",
+  "source": "content_log + steamdb",
+  "installed": "2026-12-25",
+  "time": "22:01:52"
+ },
+ {
+  "manifest": "7548579497702184733",
+  "buildid": 27696098,
+  "date": "2026-12-26",
+  "source": "content_log + steamdb",
+  "installed": "2026-12-31",
+  "time": "20:20:37"
+ }
+]

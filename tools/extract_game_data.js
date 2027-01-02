@@ -7,9 +7,16 @@ const vm = require("vm");
 
 const [dir, outFile] = process.argv.slice(2);
 const files = fs.readdirSync(dir);
-const read = (prefix) => fs.readFileSync(path.join(dir, files.find((f) => f.startsWith(prefix) && f.endsWith(".js"))), "utf8");
-const game = read("game-");
-const main = read("main-");
+// Pick chunks by content, not name: the data tables sit in game-*.js today, but in editors-*.js or main-*.js in
+// October 2026 builds. "main" = the chunk with the English text (const X={ui:{...}}), "game" = the one with the fish table.
+const LOCALE = /^(ko|zh|zh-cn|de|es|fr|pt|ru)-[\w-]{8}\.js$/;
+const jsFiles = files.filter((f) => f.endsWith(".js") && !LOCALE.test(f))
+  .sort((a, b) => ["game-", "main-"].findIndex((p) => b.startsWith(p)) - ["game-", "main-"].findIndex((p) => a.startsWith(p)));
+const src = Object.fromEntries(jsFiles.map((f) => [f, fs.readFileSync(path.join(dir, f), "utf8")]));
+const pick = (re, prefer) => jsFiles.find((f) => f.startsWith(prefer) && re.test(src[f])) ?? jsFiles.find((f) => re.test(src[f]));
+const mainFile = pick(/const [\w$]+=\{ui:\{/, "main-") ?? jsFiles.find((f) => f.startsWith("main-"));
+const gameFile = pick(/[,;\s][\w$]+=\[\{id:"fish_silver"/, "game-") ?? jsFiles.find((f) => f.startsWith("game-")) ?? mainFile;
+const main = src[mainFile], game = src[gameFile];
 
 // Return the source of the bracketed literal starting at src[start] ('[' or '{').
 function literalAt(src, start) {
@@ -72,7 +79,6 @@ const plain = (v) => JSON.parse(JSON.stringify(v));
 // (plain data only). Used where a game list spreads arrays/objects defined in other chunks.
 const chunkCache = {};
 const chunk = (f) => (chunkCache[f] ??= fs.readFileSync(path.join(dir, f), "utf8"));
-const gameFile = files.find((f) => f.startsWith("game-") && f.endsWith(".js"));
 function resolveIdent(file, name, depth = 0) {
   if (depth > 6) return undefined;
   const src = chunk(file);
@@ -99,25 +105,32 @@ function resolveIdent(file, name, depth = 0) {
   return evalLiteral(literalAt(src, p));
 }
 
+// Older builds lay some tables out differently: a table that isn't found is left empty (with a warning) instead of
+// stopping the whole extraction, so tools/steam_builds.py can still diff them.
+const warnings = [];
+function soft(label, fn, fallback) {
+  try { return fn(); } catch (e) { warnings.push(label); console.warn(`${label} not found in this build: ${e.message}`); return fallback; }
+}
 // English localization object (const Pe={ui:{...}})
-const en = evalLiteral(literalAt(main, findRe(main, /const [\w$]+=\{(?=ui:\{)/)));
+const en = soft("english text", () => evalLiteral(literalAt(main, findRe(main, /const [\w$]+=\{(?=ui:\{)/))), {});
 
 // The fish list spreads other lists (Mine fish, Floor 10 vigil fish, Nest River fish): bind those names to their data.
-const fishSrc = literalAt(game, findRe(game, /[,;][\w$]+=\[(?=\{id:"fish_silver")/));
-const fishBound = {};
-for (const [, nm] of [...fishSrc.matchAll(/\.\.\.([\w$]+)/g), ...fishSrc.matchAll(/expeditionFloor:([A-Za-z_$][\w$]*)/g)]) {
-  if (nm in fishBound) continue;
-  const v = resolveIdent(gameFile, nm);
-  if (v !== undefined) fishBound[nm] = v;
-}
-const fish = plain(evalLiteral(fishSrc, fishBound)).filter((f) => f && f.id);
+const fish = soft("fish", () => {
+  const fishSrc = literalAt(game, findRe(game, /[,;][\w$]+=\[(?=\{id:"fish_silver")/));
+  const fishBound = {};
+  for (const [, nm] of [...fishSrc.matchAll(/\.\.\.([\w$]+)/g), ...fishSrc.matchAll(/expeditionFloor:([A-Za-z_$][\w$]*)/g)]) {
+    if (nm in fishBound) continue;
+    const v = resolveIdent(gameFile, nm);
+    if (v !== undefined) fishBound[nm] = v;
+  }
+  return plain(evalLiteral(fishSrc, fishBound)).filter((f) => f && f.id);
+}, []);
 // Names for those spread lists live in parallel locale tables in main (English first):
 //  Mine fish  : function(e){const{names:i,effects:t}=TBL[e];return Object.fromEntries(LIST.map((e,a)=>[e.id,{name:i[a],...
 //  Floor 10   : LIST.map((t,a)=>{...return[t.id,{name:TBL[e][a],...
 //  Nest River : function(e){const{carp:i,sturgeon:t,...}=TBL[e];return{[A.id]:{name:i,...},[B.id]:{name:t,...
 const spreadNames = {};
 try {
-  const mainFile = files.find((f) => f.startsWith("main-") && f.endsWith(".js"));
   const R = (n) => resolveIdent(mainFile, n);
   const m1 = main.match(/const\{names:[\w$]+,effects:[\w$]+\}=([\w$]+)\[e\];return Object\.fromEntries\(([\w$]+)\.map/);
   if (m1) { const t = R(m1[1]), l = R(m1[2]); if (t?.en && l) l.forEach((f, i) => { spreadNames[f.id] = t.en.names[i]; }); }
@@ -142,12 +155,16 @@ function boundFor(src) {
   }
   return out;
 }
-const rodsSrc = literalAt(game, findRe(game, /[,;\s][\w$]+=\[(?=\{id:"rod_simple")/));
-const rods = plain(evalLiteral(rodsSrc, boundFor(rodsSrc)));
+const rods = soft("rods", () => {
+  const rodsSrc = literalAt(game, findRe(game, /[,;\s][\w$]+=\[(?=\{id:"rod_simple")/));
+  return plain(evalLiteral(rodsSrc, boundFor(rodsSrc)));
+}, []);
 // Dec 25 build renamed speedBonus -> cooldownMultiplier (same values); keep the old key for the Python models
 for (const r of rods) if (r.speedBonus === undefined && r.cooldownMultiplier !== undefined) r.speedBonus = r.cooldownMultiplier;
-const itemsSrc = literalAt(game, findRe(game, /[,;\s][\w$]+=\[(?=\{id:"bait_coastal_chum")/));
-const items = plain(evalLiteral(itemsSrc, boundFor(itemsSrc)));
+const items = soft("baits", () => {
+  const itemsSrc = literalAt(game, findRe(game, /[,;\s][\w$]+=\[(?=\{id:"bait_coastal_chum")/));
+  return plain(evalLiteral(itemsSrc, boundFor(itemsSrc)));
+}, []);
 
 // Bridge variant fish get names from parallel arrays in main: Ie=[[bridgeId, baseId],...], Be={en:[names...]}
 try {
@@ -156,6 +173,7 @@ try {
   const pairs = evalLiteral(pairsSrc);
   const rest = main.slice(p0 + pairsSrc.length);
   const names = evalLiteral(literalAt(rest, findRe(rest, /[\w$]+=\{en:\[/)));
+  en.fish ??= {};
   pairs.forEach(([bid], i) => { en.fish[bid] = en.fish[bid] || { name: names[i] }; });
 } catch (e) { console.warn("bridge fish names not resolved:", e.message); }
 const loc = (group, id) => en[group]?.[id] || {};
@@ -202,15 +220,18 @@ const fishingIdsSrc = game.match(/const [\w$]+=(\["d_fast_reeling"[^\]]*\])/);
 const fishingUpgradeIds = fishingIdsSrc ? JSON.parse(fishingIdsSrc[1]) : [];
 
 // Aquarium tables: milestones (SR), biomes (AR), rarity points (cR), shiny-chance points (dR), tier thresholds (uR), per-tier bonus (hR).
-const aq0 = game.search(/,[\w$]+=\{common:1,uncommon:2,rare:3,epic:4,legendary:5,mythic:6\}/);
-const aqSrc = game.slice(aq0, game.indexOf("=\"coast\"", aq0)).replace(/,[\w$]+$/, "");
-const aqNames = [...aqSrc.matchAll(/,([\w$]+)=[\[{]/g)].map((m) => m[1]).slice(0, 5);   // cR, dR, uR, hR, AR in order
-const aq = (([a, b, c, d, e]) => ({ cR: a, dR: b, uR: c, hR: d, AR: e }))(
-  vm.runInNewContext("(()=>{var " + aqSrc.slice(1) + ";return [" + aqNames.join(",") + "]})()"));
-const milestones = plain(evalLiteral(literalAt(game, findRe(game, /[\w$]+=\[(?=\{id:"third_buff_slot")/))));
-for (const m of milestones) { delete m.title; delete m.description; }
-const aquarium = { rarityPoints: aq.cR, shinyChancePoints: aq.dR, biomeTierThresholds: aq.uR, biomeBonusPerTier: aq.hR,
-  biomes: plain(aq.AR).map(({ accentColor, ...b }) => b), milestones };
+const aquarium = soft("aquarium", () => {
+  const aq0 = game.search(/,[\w$]+=\{common:1,uncommon:2,rare:3,epic:4,legendary:5,mythic:6\}/);
+  if (aq0 < 0) throw new Error("rarity points table");
+  const aqSrc = game.slice(aq0, game.indexOf("=\"coast\"", aq0)).replace(/,[\w$]+$/, "");
+  const aqNames = [...aqSrc.matchAll(/,([\w$]+)=[\[{]/g)].map((m) => m[1]).slice(0, 5);   // cR, dR, uR, hR, AR in order
+  const aq = (([a, b, c, d, e]) => ({ cR: a, dR: b, uR: c, hR: d, AR: e }))(
+    vm.runInNewContext("(()=>{var " + aqSrc.slice(1) + ";return [" + aqNames.join(",") + "]})()"));
+  const milestones = plain(evalLiteral(literalAt(game, findRe(game, /[\w$]+=\[(?=\{id:"third_buff_slot")/))));
+  for (const m of milestones) { delete m.title; delete m.description; }
+  return { rarityPoints: aq.cR, shinyChancePoints: aq.dR, biomeTierThresholds: aq.uR, biomeBonusPerTier: aq.hR,
+    biomes: plain(aq.AR).map(({ accentColor, ...b }) => b), milestones };
+}, { milestones: [] });
 
 // Levelled upgrades (popcorn P, prestige/feather PR, seed S, mine M, ...): objects with tree:"X" + costCurrency.
 const levelUpgrades = [];
@@ -525,9 +546,10 @@ try {
 } catch (e) { console.warn("portal not extracted:", e.message); }
 
 const out = {
-  _meta: { source: "birb.exe embedded game bundle", extractedAt: new Date().toISOString(), files: files.filter((f) => /^(game|main)-/.test(f)) },
+  _meta: { source: "birb.exe embedded game bundle", extractedAt: new Date().toISOString(), files: [...new Set([gameFile, mainFile])],
+    ...(warnings.length ? { missing: warnings } : {}) },
   fish, rods, items, upgrades, fishingUpgradeIds, aquarium, levelUpgrades, sacrificeMilestones, treeRules, mineTree, echoTree, portal,
 };
 fs.mkdirSync(path.dirname(outFile), { recursive: true });
 fs.writeFileSync(outFile, JSON.stringify(out, null, 1));
-console.log(`fish ${fish.length}, rods ${rods.length}, items ${items.length}, upgrades ${upgrades.length} (fishing ${fishingUpgradeIds.length}), aquarium milestones ${milestones.length}, level upgrades ${levelUpgrades.length}, sacrifice milestones ${sacrificeMilestones.length} -> ${outFile}`);
+console.log(`fish ${fish.length}, rods ${rods.length}, items ${items.length}, upgrades ${upgrades.length} (fishing ${fishingUpgradeIds.length}), aquarium milestones ${aquarium.milestones.length}, level upgrades ${levelUpgrades.length}, sacrifice milestones ${sacrificeMilestones.length} -> ${outFile}`);

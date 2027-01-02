@@ -109,7 +109,7 @@ def requirement_status(s: fm.Setup, req: dict, save: dict | None = None) -> dict
     if shiny and save and short_spare > 0 and fid in fm.FISH and f.get("type") != "expedition":
         plan = _shiny_plan(s, save, fid, short_spare)
         if plan:
-            per_h, where = short_spare / max(plan["best"]["hours"], 1e-9), "bridge"
+            per_h, where = short_spare / max(plan["best"]["hours"], 1e-9), fm.LOC_NAME.get(plan["best"].get("loc") or fm.BRIDGE, "the Bridge")
         else:
             where = f"nowhere yet ({fm.catch_block(s, fid)})"
     elif f.get("type") == "expedition":
@@ -118,7 +118,7 @@ def requirement_status(s: fm.Setup, req: dict, save: dict | None = None) -> dict
         rows = fm.best_setup_for(s, fid)
         if rows:
             best = max(rows, key=lambda r: r["per_hour"])
-            per_h, where = best["per_hour"], ("Nest River" if best.get("loc") == fm.NEST_RIVER else "bridge")
+            per_h, where = best["per_hour"], fm.LOC_NAME.get(best.get("loc") or fm.BRIDGE, "the Bridge")
         else:
             where = f"nowhere yet ({fm.catch_block(s, fid)})"
     return {"fishId": fid, "shiny": shiny, "count": n, "owned": owned, "spare": spare, "reserved": reserved,

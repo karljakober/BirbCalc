@@ -8,6 +8,25 @@ The game writes every save twice, about once a minute: to IndexedDB and to Local
 **Linux.** The native build runs on WebKitGTK instead of WebView2, so its files look different. Local Storage is an SQLite file (`*.localstorage` or `localstorage.sqlite3`, table `ItemTable`, values in UTF-16) somewhere under `~/.local/share/com.birb.game`. BirbCalc reads only that one, from a temporary copy, because the game writes it on every save; the "main save is behind" notice therefore doesn't exist there. Under Proton the files are the same as on Windows. `data_dirs()` lists every place it looks (including Flatpak, Snap and Steam libraries on other drives), and `BIRB_SAVE_DIR` overrides the search on any system. This was tested on Ubuntu with save files built in WebKit's layout, not with the real Linux game.
 
 ## After a game update
+First diff the new build against the last one with `tools/steam_builds.py`. This finds the changes the developer's notes leave out:
+```
+python -I -X utf8 tools/steam_builds.py scan-log        # adds the builds Steam installed (from content_log.txt)
+python -I -X utf8 tools/steam_builds.py fetch --user <steam name> --remember   # downloads + extracts missing builds
+python -I -X utf8 tools/steam_builds.py diff --from <date>                      # patch_work/<old>_to_<new>/summary.md
+python -I -X utf8 tools/steam_builds.py news                                    # the developer's posts
+python -I -X utf8 tools/steam_builds.py check "some text"                       # count a text in every build
+```
+- **Older builds:** [DepotDownloader](https://github.com/SteamRE/DepotDownloader) downloads any old manifest of depot 4364931. It's expected at `../ext_tools/DepotDownloader/DepotDownloader.exe`, or set `DEPOTDOWNLOADER`.
+- **Manifest IDs:** they're listed on steamdb.info/depot/4364931/manifests/, which blocks scripts. Copy the table from a browser and pipe it in: `python -I -X utf8 tools/steam_builds.py add < pasted.txt`.
+- **Login:** you log in yourself when DepotDownloader asks (password and Steam Guard, or `--qr`). Nothing is stored in the repo:
+  - the Steam name is only an argument or the `BIRB_STEAM_USER` variable;
+  - DepotDownloader runs from its own folder, so its remembered login stays there;
+  - downloads go to `../birb_depots/`, with only `birb.exe`.
+- **What's kept:** each build ends up in `game_assets_<date>_build/`, and `tools/steam_builds.json` lists the known builds (build id, manifest, date).
+- **`summary.md`** lists the data-table changes, number-only code changes, and new and removed English text. Check each candidate with `check`: text that only moved or was reworded can show up as new.
+
+The tools it runs can also be used on their own: `data_diff.py`, `build_diff.py`, `number_changes.py` and `text_pairs.py`.
+Write two patch files from it (see [Patch notes](#patch-notes)): `patches/game/<date>.md`, with the developer's notes checked against the diff and a "Not in the developer's notes" section, and `patches/app/<date>.md`. Then update the app's copy:
 ```
 python tools/extract_assets.py "C:/Program Files (x86)/Steam/steamapps/common/Birb/birb.exe" game_assets
 node tools/extract_game_data.js game_assets/assets data/game_data.json
@@ -68,8 +87,20 @@ Twigs per hit include Forest Management, quest twig bonuses and active Nest fish
 - **Nest twig plan**: the greedy Nest plan ranks twig buys by the Red Panda's income while you're away (`Nest.income_rate`), with no guess about time spent in the Nest. Stone Paths competes with Twig Value. Nature items whose parent is in the plan say "right after X", the "have" text shows your full balance and what the plan spends first, and Cooperation twig levels say when they share the same twigs.
 
 ## Patch notes
-Each game patch has its own file, so it can be shared separately. It covers what changed in the game and how the app handles it.
-- [Dec 25 2026](patches/2026-12-25.md): Portal, Echo Field, Carpenter's Clearing, Nest River, Shiny Hooks
+Each game patch gets two files, so they can be shared separately:
+- `patches/game/`: what changed in the game. It comes from a code diff against the previous build, lists what the developer's notes leave out, and checks each of their notes.
+- `patches/app/`: what BirbCalc changed to handle it.
+
+The patches so far:
+Every Steam build since the first (Oct 2 2026) has a game note. Builds from the same day or week share a file. App
+notes exist only where BirbCalc changed.
+- Dec 26 2026 (start-screen room joining only): [game patch](patches/game/2026-12-26.md) · [app patch notes](patches/app/2026-12-26.md)
+- Dec 25 2026, three builds (Portal II, Echo Field rework, Nest River, Shiny Hooks, fish buff and Sacrifice changes): [game patch](patches/game/2026-12-25.md) · [app patch notes](patches/app/2026-12-25.md)
+- Nov 9–16 2026, five builds (Hall of Passages, Corrupted Meadow, Nest Projects, Woodpecker, Order Yard, more Corrupted Tree): [game patch](patches/game/2026-11-09.md)
+- Oct 24–31 2026, six builds (Hook Memory, Prismatic Lens, Echo and Omega rods, Floor 10, Halloween Arcade): [game patch](patches/game/2026-10-24.md)
+- Oct 19 2026, two builds (Echo branches, desert ore re-pricing, Sacrifice rebalance, Wooden Hook): [game patch](patches/game/2026-10-19.md)
+- Oct 5–11 2026, six builds (Mine checklist, Bat Hat, Seagull gear, Deep Mine needs Floor 8 boss, Chinese/Korean): [game patch](patches/game/2026-10-05.md)
+- Oct 2–3 2026, the first six builds (save and window fixes): [game patch](patches/game/2026-10-02.md)
 
 ## Levels and grouped steps
 - **Multi-level buys**: talents with several levels (e.g. Seagull Rebirb Amplifier), the Mine tree's Abyssal Forge and Abyssal Treasure, Cooperation levels, Riverside Grove, Covered Storage, Reinforced Beds/Rows, Lens Polish, the Portal's Popcorn/Stability Mult and shop levels say what level to buy up to, not one level at a time. Every step with levels ends the same way: "→ lvl 10/10 (+9 levels)", also "(+1 level)" (`mark_levels`). The goal counts as done at that level. When several buys share a currency, the shared budget trims each plan to what fits together and rewrites the cost text. The final budget then checks every currency of every step together (see [After a game update](#after-a-game-update)); endless Twig Value levels that take over 2 h to pay back come after the one-time buys. Riverside Grove counts all your twigs and says so when it can't be bought in full together with that plan. Plank items stop at your Workbench level.
@@ -296,7 +327,7 @@ The header has a **🎮 Active / 😴 AFK** switch and an hours box (default 7, 
 
 **Bait sizing (AFK).** The night targets the rod fish with the longest grind. Bait is sized to the catches needed to finish it with 90% odds (`fm.casts_for`), not the whole night, because auto-fishing keeps using bait after you have the fish. It's capped by your Moneta, with the expected catches with and without bait. Gulls share your bait stock; the AFK list says which bait they'll burn after their target is caught.
 **No gear flip-flopping.** `best_setup_for` prefers your equipped rod tier, bait, hook and lure unless a change is >3% better per slot (`fm.STICKY`), so near-equal lures (Basic/Advanced/Pro often tie) stop swapping.
-Not modelled: the Parrot Totem (needs 3 Parrot Rebirbs) for fighting while you fish elsewhere.
+**Parrot Totem** (needs 3 Parrot Rebirbs): the app says where to set it up (the deepest safe depth zone) and when to move it. For Floor 10's last area (Black Knight, map 34), it also says where to put it: on the south end of the bridge. Then re-enter the area (reroll) until 5 minions spawn on the south end and the boss sits on the north side of the totem circle. A totem placed there shows this as a standing tip (`totem:f10_spot`). Floor 10's three areas (maps 32–34) all count as Floor 10.
 
 ## Fishing prerequisites
 Hook and lure goals follow the game's gates: the previous hook (`requiredHookId`, e.g. Gold → Diamond → Ancient), rod tier (`rodTierRequired`; lists the rods to craft to reach it), fishing level, Aquarium, and evolution (hidden until reached). A blocked item says "Unlock X (after Y + a tier-8 rod)", lists the steps first, ranks lower, and can't be "do now". Its prerequisite says what it's needed before. If a cost fish can't be caught yet, the goal says why (rod tier too low, Expedition fish for seagulls only).
@@ -421,7 +452,7 @@ In the game's `getPopcornCollectionMultiplier`, Sandstorm Harvest (`d_desert_pop
 ### Upgrade value and held-resource multipliers (all trees)
 - **Value bonus:** every upgrade with a known income effect gets a value bonus of 15 per weighted doubling, capped at +45. Weights: popcorn 1.6 with cascade (popcorn = Rebirb payout = cascade), Golden Popcorn 0.9 (×1.5 while manual), seeds 0.8, SP 0.5. The effects come from `levelled_gain`: More Popcorn/Seeds/Feathers, Popcorn Value, Golden Popcorn Value, Golden Popcorn Mult, and the `SUN_GAIN` flat multipliers. Tiny effects get a tiny bonus.
 - **Held-resource multipliers** (`held_mults`):
-  - Seed Synergy: popcorn × (1 + 1.3·log10(1 + seeds/5e4)).
+  - Seed Synergy (popcorn × (1 + 1.3·log10(1 + seeds/5e4))) is not one: since the Dec 25 patch it uses your highest Seed balance this evolution (`resources.sunflowerSeedsPeak`), so spending Seeds doesn't lower it.
   - Golden Butter: popcorn × (1 + 0.5·log10(feathers + 1)).
   - Dune Bloom: Golden Popcorn from seeds held.
   - Feathered Harvest: Golden Popcorn from feathers held.
@@ -477,7 +508,7 @@ Ported from the game's `getDave*`, `performDaveRebirb`, `purchaseDaveSeedTrainin
   - Forage (save key `sweep`): 1+n pickups per peck, forage size 8+20n.
 
   The pick compares log gains, discounting Travel (0.6) and Forage (0.45), because they only boost Dave's own pickups and only while he's the limit. Points are refundable.
-- **Seed Training:** costs 25,000 × 4e10^(L/50) seeds, really spent (no Nature's Subsidy). Each level gives Dave XP and pick rate ×(1+0.08L) and speed ×(1+0.02L, up to L=50). Levels are bought while their value beats the Seed Synergy loss.
+- **Seed Training:** costs 25,000 × 4e10^(L/50) seeds, really spent (no Nature's Subsidy). Each level gives Dave XP and pick rate ×(1+0.08L) and speed ×(1+0.02L, up to L=50). Levels are bought while they're worth it; spending the Seeds costs no Seed Synergy, which uses your peak Seeds this evolution.
 - **Dave XP income** is tracked (`davexp`) for the "level 100" ETA.
 - The skill-point upgrades (scan/sweep/instinct/storm) are disabled in the current game (`purchaseDaveUpgrade` returns false).
 

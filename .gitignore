@@ -13,6 +13,14 @@ game_assets/
 # Older builds kept for comparing patches (game_assets_<date>_build/, data/game_data_<date>_build.json)
 game_assets_*/
 data/game_data_*_build.json
+# Patch diffs (tools/steam_builds.py diff) and Steam downloads: derived from the game, regenerate them
+patch_work/
+birb_depots/
+# Steam login: never commit DepotDownloader's saved login or anything it writes (it runs outside the repo anyway)
+account.config
+.DepotDownloader/
+DepotDownloader*/
+*.steamguard
 # The tables below are derived from the game and are needed to run the app.
 # Uncomment to keep them out of the repo too (users then regenerate game_data.json with
 # node tools/extract_game_data.js game_assets/assets data/game_data.json).

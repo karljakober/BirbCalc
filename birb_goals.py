@@ -701,7 +701,7 @@ def gear_txt(b: dict) -> str:
               fm._iname(b["hook"]) if b.get("hook") else "no hook",
               fm._iname(b["lure"]) if b.get("lure") else "no lure"]
     at = (f" in {fm.floor_label(b['floor'])}" if b.get("floor") else
-          f" at {fm.LOC_NAME[b['loc']]}" if b.get("loc") and b["loc"] != fm.BRIDGE else "")
+          f" at {fm.LOC_NAME.get(b.get('loc') or fm.BRIDGE, 'the Bridge')}")
     odds = f"{b['p'] * 100:.2f}%/cast" if b["p"] >= 1e-4 else f"1 in {fmt(1 / b['p'])} casts"
     return " + ".join(parts) + f"{at} ({odds})"
 
@@ -718,7 +718,7 @@ def gear_line(gear: list[dict]) -> str:
     for g in gear:
         by.setdefault((g["gear"], g["where"]), []).append(g["fish"])
     return "Gear: " + "; ".join(f"{gr}" + (f" for {', '.join(x for x in fs if x)}" if any(fs) else "")
-                                + (f" at {w}" if w and w != fm.LOC_NAME.get(fm.BRIDGE) and " at " not in gr and w not in gr else "")
+                                + (f" at {w}" if w and " at " not in gr and w not in gr else "")
                                 for (gr, w), fs in by.items()) + "."
 
 
@@ -1167,9 +1167,8 @@ def fish_source(ctx: dict, fid: str, need: int) -> tuple[str, float | None]:
         return (f"can't catch {fm.name(fid)} yet: {fm.catch_block(s, fid)}", None)
     ht = hm_time(ctx, fid, b, need)
     hrs = ht["h"] if (ht["owned"] or not ht["worth"]) else None
-    where = ("in " if fl in fm.FLOOR_TITLE else "on ") + fm.floor_label(fl) if fl else "at the Bridge"
     gate = floor_gate(ctx, fl) if fl else None
-    txt = (f"{fm.name(fid)} ({f.get('rarity', '')}) bites {where}: {gear_txt(b)}, {hm_txt(ht)}"
+    txt = (f"{fm.name(fid)} ({f.get('rarity', '')}): {gear_txt(b)}, {hm_txt(ht)}"
            + (f" (first: {gate})" if gate else ""))
     if fl in fm.SEAGULL_FLOORS:
         txt += (f"; a Seagull on the {sgm.route_name(f'expedition_f{fl}')} route fishes the same pool{'' if 'd_desert_scout_gull' in s.upgrades else ' (needs Scout Gull)'}, "
@@ -4414,8 +4413,8 @@ def held_mults(ctx: dict) -> dict[str, list]:
     save, out = ctx["save"], {}
     st = dm.DesertState.from_save(save)
     spend_seeds = not free_seeds(ctx)
-    if spend_seeds and sun_level(ctx, "d_seed_synergy") >= 1:
-        out.setdefault("sunflowerSeeds", []).append(("Seed Synergy", "popcorn", lambda h: 1 + 1.3 * math.log10(1 + max(0, h) / 5e4)))
+    # Seed Synergy isn't here: since the Dec 25 patch it reads your highest Seed balance this evolution (game
+    # seedBalancePeak / resources.sunflowerSeedsPeak), so spending Seeds doesn't lower it
     if spend_seeds and st.has("d_desert_popcorn_spawn_rate"):
         out.setdefault("sunflowerSeeds", []).append(("Dune Bloom", "gp", lambda h: dm.dune_bloom_mult(max(0, h))))
     if sun_level(ctx, "d_seed_multiplier") >= 1:      # game getSeedFertilizerMultiplier: Vi(feathers, 2e4, .8)
@@ -4491,7 +4490,7 @@ def held_dip(ctx: dict, cur: str, held: float, cost: float, rate_h: float) -> st
 
 
 def apply_held_budget(ctx: dict, rates: dict, goals: list[Goal]) -> list[Goal]:
-    """Seeds / feathers you hold multiply income (Seed Synergy, Golden Butter, ...). A purchase must gain more than
+    """Seeds / feathers you hold multiply income (Dune Bloom, Golden Butter, ...). A purchase must gain more than
     spending costs, compared like the Grain Silo: value(gain) >= value(lost multiplier). Levelled upgrades sharing a
     currency are planned together (best value per cost first); others with no known gain just say what spending costs."""
     hm = held_mults(ctx)
@@ -4751,9 +4750,9 @@ def gen_dave_care(ctx: dict, rates: dict) -> list[Goal]:
                                                                f"on its own at 100."),
                             progress=min(1.0, d.level / dvm.REBIRB_LEVEL), eta_s=eta,
                             check={"kind": "dave_rebirbs_at_least", "value": d.rebirbs + 1}, extra={"eta_bonus": 10}))
-    # 3. Seed Training: spends seeds for real (Nature's Subsidy doesn't apply), so weigh Seed Synergy
+    # 3. Seed Training: spends seeds for real (Nature's Subsidy doesn't apply). Seed Synergy reads your peak Seeds
+    # this evolution, so spending doesn't cost any of it
     seeds, srate = have_amount(ctx, "sunflowerSeeds"), rates.get("sunflowerSeeds") or 0
-    syn = (lambda h: 1 + 1.3 * math.log10(1 + max(0, h) / 5e4)) if sun_level(ctx, "d_seed_synergy") >= 1 else None
     L, spent, n = d.training, 0.0, 0
     while n < 50:
         c = dvm.training_cost(L + n)
@@ -4762,10 +4761,7 @@ def gen_dave_care(ctx: dict, rates: dict) -> list[Goal]:
         sp_gain = d.speed_mult(L + n + 1) / d.speed_mult(L + n)
         xp_gain = d.xp_mult(L + n + 1) / d.xp_mult(L + n)
         val = dvm.CONFIDENCE["scavenger"] * gp_val(sp_gain) + 0.4 * math.log2(xp_gain)
-        loss = 0.0
-        if syn:
-            loss = gain_value(ctx, {"popcorn": syn(seeds - spent - c) / syn(seeds - spent)})   # negative
-        if val + loss <= 0:
+        if val <= 0:
             break
         spent += c
         n += 1
@@ -4773,20 +4769,19 @@ def gen_dave_care(ctx: dict, rates: dict) -> list[Goal]:
     eff = (f"each level: x{d.xp_mult(L + 1) / d.xp_mult(L):.3f} Dave XP & pick rate"
            + (f", x{d.speed_mult(L + 1) / d.speed_mult(L):.3f} speed" if L < 50 else ""))
     note = (" Dave's Training really spends the seeds (Nature's Subsidy doesn't cover it)"
-            + (f"; with Seed Synergy that's why it stops at lvl {L + n}" if syn else "") + ".")
+            + ("; Seed Synergy uses your highest Seeds this evolution, so spending doesn't lower it"
+               if sun_level(ctx, "d_seed_synergy") >= 1 else "") + ".")
     if n >= 1:
-        _, lt = (None, f"Seed Synergy x{syn(seeds):.2f} → x{syn(seeds - spent):.2f}") if syn else (None, "")
         out.append(Goal(id=f"dave:train:{L + n}", category="Desert",
                         title=f"Dave's Training → lvl {L + n}" + buy_n(n),
-                        detail=f"Costs {fmt(spent)} seeds in total (have {fmt(seeds)}); {eff}." + note
-                               + (f" Spending lowers {lt} until the seeds refill." if lt else ""),
+                        detail=f"Costs {fmt(spent)} seeds in total (have {fmt(seeds)}); {eff}." + note,
                         eta_s=0, action_now=True, check={"kind": "dave_training_at_least", "value": L + n},
                         extra={"cost": spent, "currency": "daveTraining", "spend": {"sunflowerSeeds": spent}, "bonus": 8}))
     elif c0 > 0:
         eta = (c0 - seeds) / srate * 3600 if srate > 0 and c0 > seeds else None
         out.append(Goal(id=f"dave:train:{L + 1}", category="Desert",
                         title=f"Dave's Training → lvl {L + 1} ({fmt(c0)} seeds)",
-                        detail=f"{eff}.{note}" + (" Holding seeds wins for now (Seed Synergy)." if c0 <= seeds else ""),
+                        detail=f"{eff}.{note}",
                         progress=min(1.0, seeds / c0), eta_s=eta,
                         check={"kind": "dave_training_at_least", "value": L + 1}, extra={"currency": "daveTraining"}))
     return out
@@ -5543,7 +5538,7 @@ def apply_seed_spend_order(ctx: dict, rates: dict, goals: list[Goal]) -> list[Go
 
 
 GARDENER_MIN_SHARE = 0.25   # turn Echo Gardener on only if it adds >= 25% to your Echo Seed income ...
-GARDENER_MAX_LOSS = 0.05    # ... and drains < 5% off what held Seeds multiply (Seed Synergy, Dune Bloom)
+GARDENER_MAX_LOSS = 0.05    # ... and drains < 5% off what held Seeds multiply (Dune Bloom)
 
 
 def apply_gardener_toggle(ctx: dict, rates: dict, goals: list[Goal]) -> list[Goal]:
@@ -5569,12 +5564,7 @@ def apply_gardener_toggle(ctx: dict, rates: dict, goals: list[Goal]) -> list[Goa
                     key=lambda g: float(g.extra["cost"]))
     echo_left = any(goal_currency(g) == "echoSeeds" for g in goals)
     # held-Seed bonuses at ~1T (what the drain leaves) vs now
-    loss, parts = 1.0, []
-    if sun_level(ctx, "d_seed_synergy") >= 1:
-        M = lambda h: 1 + 1.3 * math.log10(1 + max(0, h) / 5e4)
-        a, b = M(seeds), M(min(seeds, FLOWERBED_SEEDS))
-        loss *= b / a
-        parts.append(f"Seed Synergy x{a:.2f} → x{b:.2f} popcorn")
+    loss, parts = 1.0, []          # (not Seed Synergy: it reads your peak Seeds this evolution, which draining keeps)
     st = dm.DesertState.from_save(save)
     if st.has("d_desert_popcorn_spawn_rate"):
         a, b = dm.dune_bloom_mult(seeds), dm.dune_bloom_mult(min(seeds, FLOWERBED_SEEDS))
@@ -5843,7 +5833,7 @@ def gen_market(ctx: dict, rates: dict) -> list[Goal]:
         fish = ", ".join(f"{r['count']} {r['name']}" for r in c["reqs"])
         have = "; ".join(f"{r['name']} {r['owned']}/{r['count']}" + (f" ({r['reserved']} reserved for crafting)" if r["reserved"] else "")
                          + (_shiny_hunt_txt(ctx, r) if r.get("shiny_plan") else
-                            f" — catch on {r['where']}" if r["short_spare"] and r["where"] else "") for r in c["reqs"])
+                            (f" — {r['where']}" if r["where"].startswith("nowhere") else f" — catch at {r['where']}") if r["short_spare"] and r["where"] else "") for r in c["reqs"])
         val = c["val"]
         if goal and c["fit"] != 1 and val["hours"] >= .05:
             fits = f"fits your {fo.NAME[goal]} goal" if c["fit"] > 1 else f"doesn't help your {fo.NAME[goal]} goal much"
@@ -5997,7 +5987,7 @@ def _market_gear(s: fm.Setup, c: dict) -> list[dict]:
                                           fm._iname(u["bait"]) if u["bait"] else "no bait",
                                           fm._iname(u["hook"]) if u["hook"] else "no hook",
                                           fm._iname(u["lure"]) if u["lure"] else "no lure") if x)
-            out.append({"fish": r["name"], "gear": gear, "where": "the Bridge"})
+            out.append({"fish": r["name"], "gear": gear, "where": fm.LOC_NAME.get(u.get("loc") or fm.BRIDGE, "the Bridge")})
             continue
         bs = fm.best_setup_for(s, r["fishId"]) if r["fishId"] in fm.FISH else []
         if bs:
@@ -6017,7 +6007,8 @@ def _shiny_hunt_txt(ctx: dict, r: dict) -> str:
                                   fm._iname(use["bait"]) if use["bait"] else None,
                                   fm._iname(use["hook"]) if use["hook"] else None,
                                   fm._iname(use["lure"]) if use["lure"] else None) if x)
-    txt = (f" — Birb with {gear}: ~{_h(use['hours'] * 3600)} (~{fmt(use['catches'])} catches at "
+    at = fm.floor_label(use["floor"]) if use.get("floor") else fm.LOC_NAME.get(use.get("loc") or fm.BRIDGE, "the Bridge")
+    txt = (f" — fish at {at} with {gear}: ~{_h(use['hours'] * 3600)} (~{fmt(use['catches'])} catches at "
            f"{use['chance_now'] * 100:.2g}% shiny per catch, pity included)")
     if use["shiny_bait"]:
         txt += (f"; buy ~{fmt(math.ceil(use['catches']))} {fm._iname(use['bait'])} (1 per catch, ~{fmt(use['bait_cost'])} Moneta, "
@@ -7623,7 +7614,8 @@ def _afk_farm(ctx: dict, floor: int | None = None) -> dict | None:
 
 TOTEM_REBIRBS = 3            # game zMe.isUnlocked: Parrot Rebirb III
 TOTEM_COOLDOWN_S = 3600      # game e4: Parrot falling while guarding breaks the totem for 1 h (even if collected)
-MAP_FLOOR = {f[1]: f[0] for f in em.FLOORS}
+MAP_FLOOR = {f[1]: f[0] for f in em.FLOORS} | {m: 10 for m, _, _ in em.NIGHT_BOSSES}   # Floor 10 has 3 areas (32-34)
+F10_LAST_MAP = em.NIGHT_BOSSES[-1][0]                   # 34: the Black Knight area
 
 
 def totem_state(save: dict) -> dict:
@@ -7633,7 +7625,18 @@ def totem_state(save: dict) -> dict:
     pos = ex.get("parrotTotemPosition") or None
     cd = max(0.0, num(ex.get("parrotTotemCooldownUntil")) / 1000 - time.time())
     return {"unlocked": em.parrot_rebirbs(save) >= TOTEM_REBIRBS, "placed": bool(pos),
-            "floor": MAP_FLOOR.get((pos or {}).get("mapId")), "cooldown_s": cd}
+            "floor": MAP_FLOOR.get((pos or {}).get("mapId")), "map": (pos or {}).get("mapId"), "cooldown_s": cd}
+
+
+# Floor 10's last area (Black Knight): where to put the totem so the Parrot farms 5 minions + the boss. Enemy spots are
+# random each time the floor is entered, so re-enter (reroll) until the layout fits the circle.
+TOTEM_F10_SPOT = (" On Floor 10's last area (Black Knight), set the totem up on the south end of the bridge, then re-enter "
+                  "the area (reroll) until 5 minions spawn on the south end and the boss sits on the north side of the "
+                  "totem circle. The Parrot then farms all six without leaving the circle.")
+
+
+def _totem_spot(*floors) -> str:
+    return TOTEM_F10_SPOT if 10 in floors else ""
 
 
 def gen_totem(ctx: dict, rates: dict) -> list[Goal]:
@@ -7655,7 +7658,8 @@ def gen_totem(ctx: dict, rates: dict) -> list[Goal]:
         return [Goal(id="totem:recovering", category="Expedition", title=f"Parrot Totem recovering · {m} min remaining",
                      detail=f"Parrot fell while guarding, so the totem is out for 1 h (even if collected). Then "
                             + ("it guards again where it stands" if t["placed"] else f"set it up again on {where}") + "."
-                            + (" Pick a safer spot: Parrot falling breaks it." + safe if farm else ""),
+                            + (" Pick a safer spot: Parrot falling breaks it." + safe if farm else "")
+                            + _totem_spot(t["floor"], farm and farm["floor"]),
                      progress=1 - t["cooldown_s"] / TOTEM_COOLDOWN_S, eta_s=t["cooldown_s"], action_now=False,
                      check={"kind": "never"}, extra={"held": "recovering", "penalty": 4})]
     if not t["placed"]:
@@ -7663,6 +7667,7 @@ def gen_totem(ctx: dict, rates: dict) -> list[Goal]:
                      detail="You have the Parrot Totem but it isn't set up. Enter the floor, use the Totem button and pick "
                             "clear ground: Parrot then keeps fighting there while Birb fishes, collects Echo Popcorn or "
                             "does anything else, and earns SP while you're offline too." + safe
+                            + _totem_spot(farm and farm["floor"])
                             + " Collect it before entering another floor. If Parrot falls, it recovers for 1 h.",
                      progress=0.0, eta_s=0.0, action_now=True, check=chk, extra={"bonus": 35, "cost": 0, "free": True})]
     if farm and t["floor"] and t["floor"] > farm["floor"]:
@@ -7670,7 +7675,7 @@ def gen_totem(ctx: dict, rates: dict) -> list[Goal]:
                      title=f"Move the Parrot Totem to {where} (Floor {t['floor']} is risky unattended)",
                      detail=f"Your totem guards Floor {t['floor']}, deeper than your Parrot can safely farm alone. If Parrot "
                             f"falls, the totem breaks for 1 h and earns nothing." + safe
-                            + " Collect it (the Totem button), then set it up on the safer floor.",
+                            + " Collect it (the Totem button), then set it up on the safer floor." + _totem_spot(farm["floor"]),
                      progress=0.0, eta_s=0.0, action_now=True,
                      check={"kind": "totem_floor_at_most", "value": farm["floor"]}, extra={"bonus": 12})]
     here = _afk_farm(ctx, t["floor"]) if farm and t["floor"] and t["floor"] < farm["floor"] else None
@@ -7681,9 +7686,14 @@ def gen_totem(ctx: dict, rates: dict) -> list[Goal]:
                      detail=f"Your totem guards Floor {t['floor']}"
                             + (f" (~{fmt(here['spm'])} SP/min there)" if here else "") + f", but {where} is still safe "
                             f"for an unattended Parrot." + safe + " Collect it with the Totem button, enter the deeper "
-                            "floor and set it up again (that also turns Auto-attack on).",
+                            "floor and set it up again (that also turns Auto-attack on)." + _totem_spot(farm["floor"]),
                      progress=0.0, eta_s=0.0, action_now=True,
                      check={"kind": "totem_floor_at_least", "value": farm["floor"]}, extra={"bonus": 10})]
+    if t["map"] == F10_LAST_MAP:                      # placed in the Black Knight area: remind how to lay it out
+        return [Goal(id="totem:f10_spot", category="Expedition",
+                     title="Floor 10 totem: south end of the bridge, reroll for 5 minions south + the boss north",
+                     detail=TOTEM_F10_SPOT.strip(), progress=0.0, eta_s=0.0, action_now=False,
+                     check={"kind": "never"}, extra={"info": True, "priority": 5})]
     return []
 
 
